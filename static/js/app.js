@@ -1835,6 +1835,13 @@ function loanStats(a) {
   return { loan, code, owed, paid, extra, interest, need: periodsToPayoff(owed, loan.monthly_payment, loan.annual_rate) };
 }
 
+// 起始欠款＝目前欠款＋已還的本金：記帳前就有的貸款＝−初始餘額；記帳後才借的（初始 0）＝撥款、開辦費等從貸款帳戶流出的錢
+function loanStartOwed(a, code, transfers) {
+  const repaid = (transfers ?? state.entries.filter((r) => r.type === "transfer" && r.to_account_id === a.id))
+    .reduce((s, t) => s + (t.to_amount ?? t.amount), 0);
+  return -balance(a.id, code) + repaid;
+}
+
 // 貸款的所有還款（依日期），配對同一天一起建立的利息支出，並推算每筆還款後的剩餘本金
 function loanRepayments(a) {
   const code = accountCodes(a)[0] ?? BASE;
@@ -1845,7 +1852,7 @@ function loanRepayments(a) {
   const perMonth = {};
   transfers.forEach((t) => { if (t.loan_kind !== "extra") perMonth[t.date.slice(0, 7)] = (perMonth[t.date.slice(0, 7)] ?? 0) + 1; });
   const used = new Set();
-  let owed = -(a.currencies.find((h) => h.currency === code)?.initial_balance ?? 0);
+  let owed = loanStartOwed(a, code, transfers);
   let period = 0;
   return transfers.map((t) => {
     const pair = interests.find((i) => !used.has(i.id) && i.date === t.date && i.id > t.id);
@@ -2009,7 +2016,7 @@ function loanSection(a) {
       <div class="form-group"><label for="ls-pay">預設扣款帳戶</label>
         <select class="form-control" id="ls-pay"><option value="">—</option>${bankOptions(loan.pay_account_id)}</select></div>
       <div class="box-footer-row">
-        ${loan.principal && !initial ? `<button class="btn btn-sm btn-default" type="button" data-loan-initial="${a.id}">把借款金額設為目前欠款</button>` : "<span></span>"}
+        ${loan.principal && !initial && !loanStartOwed(a, code) ? `<button class="btn btn-sm btn-default" type="button" data-loan-initial="${a.id}">把借款金額設為目前欠款</button>` : "<span></span>"}
         <button class="btn btn-primary" type="submit">儲存設定</button>
       </div>
     </form>`;

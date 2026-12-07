@@ -1777,7 +1777,11 @@ class Handler(SimpleHTTPRequestHandler):
             holding = conn.execute(
                 "SELECT currency, initial_balance FROM account_currencies WHERE account_id = ? ORDER BY rowid LIMIT 1", (id_,)
             ).fetchone()
-            owed = -holding["initial_balance"]
+            # 起始欠款＝目前欠款＋已還本金（記帳後才借的貸款初始餘額是 0，借款是從貸款帳戶撥出的轉帳）
+            repayments = self._loan_repayments(conn, id_)
+            owed = -account_balance(conn, id_, holding["currency"]) + sum(
+                t["to_amount"] if t["to_amount"] is not None else t["amount"] for t in repayments
+            )
             auto_note = re.compile(rf"^{re.escape(name)} 第 \d+ 期(還款|利息)$")
             period = changed = 0
 
@@ -1788,7 +1792,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return 1
                 return 0
 
-            for t in self._loan_repayments(conn, id_):
+            for t in repayments:
                 amount = t["to_amount"] if t["to_amount"] is not None else t["amount"]
                 if t["loan_kind"] == "extra":
                     owed -= amount
