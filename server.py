@@ -293,6 +293,20 @@ INVESTMENTS_SQL = """CREATE TABLE IF NOT EXISTS investments (
     note TEXT NOT NULL DEFAULT '',
     sort INTEGER NOT NULL DEFAULT 0
 )"""
+# 固定儲蓄：每個月固定從哪個帳戶轉多少到哪個帳戶；只用來統計，不會自動轉帳
+# days 是轉帳日（逗號分隔，可留空＝每月一次、不指定日期）；name 留空時畫面顯示「轉出 → 轉入」
+SAVINGS_SQL = """CREATE TABLE IF NOT EXISTS savings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    from_account_id INTEGER NOT NULL,
+    to_account_id INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'TWD',
+    amount REAL NOT NULL CHECK (amount > 0),
+    days TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    sort INTEGER NOT NULL DEFAULT 0
+)"""
 _autopay_lock = threading.Lock()  # 同時多個請求時避免重複自動記帳
 
 # 保障型保單的保費支出分類
@@ -412,6 +426,7 @@ def init_db():
         conn.execute(AUTOPAYS_SQL)
         conn.execute(FIXED_COSTS_SQL)
         conn.execute(INVESTMENTS_SQL)
+        conn.execute(SAVINGS_SQL)
         conn.execute(SNAPSHOTS_SQL)
         conn.execute(PRICE_HISTORY_SQL)
         conn.execute(TRADES_SQL)
@@ -977,6 +992,10 @@ class Handler(SimpleHTTPRequestHandler):
             with db() as conn:
                 rows = conn.execute("SELECT * FROM fixed_costs ORDER BY sort, id").fetchall()
             return self._json([dict(r) for r in rows])
+        if url.path == "/api/savings":
+            with db() as conn:
+                rows = conn.execute("SELECT * FROM savings ORDER BY sort, id").fetchall()
+            return self._json([dict(r) for r in rows])
         if url.path == "/api/investments":
             with db() as conn:
                 rows = conn.execute("SELECT * FROM investments ORDER BY sort, id").fetchall()
@@ -1019,6 +1038,7 @@ class Handler(SimpleHTTPRequestHandler):
             ("autopays",): self._create_autopay,
             ("fixedcosts",): self._create_fixed_cost,
             ("investments",): self._create_investment,
+            ("savings",): self._create_saving,
             ("snapshots",): lambda data: self._json(take_snapshot(auto=False), 201),  # 手動記錄今天
         }
         if parts and tuple(parts) in handlers:
@@ -1048,7 +1068,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         parts = self._parts() or []
         # 拖曳排序：PUT /api/<accounts|categories|currencies>/order，內容 {"ids": [依新順序排列的 id]}
-        if len(parts) == 2 and parts[1] == "order" and parts[0] in ("accounts", "categories", "currencies", "holdings", "autopays", "fixedcosts", "investments"):
+        if len(parts) == 2 and parts[1] == "order" and parts[0] in ("accounts", "categories", "currencies", "holdings", "autopays", "fixedcosts", "investments", "savings"):
             table = "fixed_costs" if parts[0] == "fixedcosts" else parts[0]
             return self._run(lambda: self._reorder(table, self._read_json()))
         if parts == ["settings"]:
@@ -1064,6 +1084,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "autopays": self._update_autopay,
                 "fixedcosts": self._update_fixed_cost,
                 "investments": self._update_investment,
+                "savings": self._update_saving,
                 "entries": self._update_entry,
                 "trades": self._update_trade,
                 "rebates": self._update_rebate,
@@ -1104,6 +1125,10 @@ class Handler(SimpleHTTPRequestHandler):
             if parts[0] == "fixedcosts":
                 with db() as conn:
                     conn.execute("DELETE FROM fixed_costs WHERE id = ?", (id_,))
+                return self._json({"ok": True})
+            if parts[0] == "savings":  # 已記的轉帳保留
+                with db() as conn:
+                    conn.execute("DELETE FROM savings WHERE id = ?", (id_,))
                 return self._json({"ok": True})
             if parts[0] == "investments":  # 已記的股票交易保留，只是不再標記為定期定額
                 with db() as conn:
@@ -1320,6 +1345,7 @@ class Handler(SimpleHTTPRequestHandler):
             conn.execute("DELETE FROM autopays WHERE account_id = ?", (id_,))
             conn.execute("UPDATE fixed_costs SET account_id = NULL WHERE account_id = ?", (id_,))
             conn.execute("UPDATE investments SET account_id = NULL WHERE account_id = ?", (id_,))
+            conn.execute("DELETE FROM savings WHERE from_account_id = ? OR to_account_id = ?", (id_, id_))
             conn.execute("DELETE FROM accounts WHERE id = ?", (id_,))
         self._json({"ok": True})
 
@@ -1547,6 +1573,62 @@ class Handler(SimpleHTTPRequestHandler):
                 "UPDATE investments SET account_id = ?, symbol = ?, name = ?, currency = ?, amount = ?, days = ?, active = ?, note = ? "
                 "WHERE id = ?",
                 (f["account_id"], f["symbol"], f["name"], f["currency"], f["amount"], f["days"], f["active"], f["note"], id_),
+            )
+        self._json({"ok": True})
+
+    # ----- 固定儲蓄 -----
+    @staticmethod
+    def _saving_fields(a):
+        try:
+            days = sorted({int(d) for d in re.split(r"[,，、\s]+", text(a.get("days"))) if d})
+        except ValueError:
+            days = [0]
+        if any(d < 1 or d > 31 for d in days):
+            raise ValueError("轉帳日請填 1～31 的日期，例如 5 或 5,20（可留空）")
+        ids = []
+        for key, label in (("from_account_id", "轉出帳戶"), ("to_account_id", "轉入帳戶")):
+            value = a.get(key)
+            if value in (None, "", 0, "0"):
+                raise ValueError(f"請選擇{label}")
+            ids.append(int(value))
+        if ids[0] == ids[1]:
+            raise ValueError("轉出和轉入不能是同一個帳戶")
+        return {
+            "name": text(a.get("name")), "from_account_id": ids[0], "to_account_id": ids[1],
+            "currency": text(a.get("currency")) or BASE_CURRENCY, "amount": positive(a.get("amount") or 0, "每次金額"),
+            "days": ",".join(map(str, days)), "active": 0 if a.get("active") in (False, 0, "0", "false") else 1,
+            "note": text(a.get("note")),
+        }
+
+    def _check_saving(self, conn, f):
+        for key, label in (("from_account_id", "轉出帳戶"), ("to_account_id", "轉入帳戶")):
+            if not conn.execute("SELECT 1 FROM accounts WHERE id = ?", (f[key],)).fetchone():
+                raise ValueError(f"找不到{label}")
+            self._check_currency(conn, f[key], f["currency"], label)
+
+    def _create_saving(self, a):
+        f = self._saving_fields(a)
+        with db() as conn:
+            self._check_saving(conn, f)
+            sort = conn.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM savings").fetchone()[0]
+            cur = conn.execute(
+                "INSERT INTO savings (name, from_account_id, to_account_id, currency, amount, days, active, note, sort) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (f["name"], f["from_account_id"], f["to_account_id"], f["currency"], f["amount"], f["days"], f["active"], f["note"], sort),
+            )
+        self._json({"id": cur.lastrowid}, 201)
+
+    def _update_saving(self, id_, a):
+        with db() as conn:
+            row = conn.execute("SELECT * FROM savings WHERE id = ?", (id_,)).fetchone()
+            if not row:
+                raise ValueError("找不到這個固定儲蓄")
+            f = self._saving_fields({**dict(row), **a})
+            self._check_saving(conn, f)
+            conn.execute(
+                "UPDATE savings SET name = ?, from_account_id = ?, to_account_id = ?, currency = ?, amount = ?, days = ?, "
+                "active = ?, note = ? WHERE id = ?",
+                (f["name"], f["from_account_id"], f["to_account_id"], f["currency"], f["amount"], f["days"], f["active"], f["note"], id_),
             )
         self._json({"ok": True})
 

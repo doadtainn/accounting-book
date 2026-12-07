@@ -281,6 +281,8 @@ body.privacy input[type="number"]:not(:focus):not(:placeholder-shown) { filter: 
 .autopays .w-day { width: 64px; display: inline-block; text-align: right; }
 .autopays .w-num { width: 110px; text-align: right; }
 .invest-table .w-code { width: 90px; }
+.saving-table .w-days { width: 100px; }
+.saving-table select[data-sav-field$="account_id"] { min-width: 110px; }
 .invest-table .w-days { width: 110px; }
 .invest-table select[data-inv-field="account_id"] { min-width: 120px; }
 .row-muted td { opacity: .5; }

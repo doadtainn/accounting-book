@@ -27,6 +27,7 @@ const MENU = [
   { route: "", label: "首頁", icon: "dashboard" },
   { route: "fixed", label: "固定開銷", icon: "repeat" },
   { route: "invest", label: "固定投資", icon: "stock" },
+  { route: "saving", label: "固定儲蓄", icon: "coin" },
   { route: "assets", label: "資產變化", icon: "chart" },
   { header: "會計" },
   { route: "calendar", label: "行事曆", icon: "calendar" },
@@ -103,7 +104,7 @@ const shiftMonth = (m, delta) => {
 };
 
 // ===== 資料 =====
-const state = { entries: [], categories: [], accounts: [], currencies: [], holdings: [], loans: [], policies: [], autopays: [], fixedcosts: [], investments: [], prices: [], snapshots: [], settings: {}, trades: [], rebates: [], month: today().slice(0, 7), flash: null };
+const state = { entries: [], categories: [], accounts: [], currencies: [], holdings: [], loans: [], policies: [], autopays: [], fixedcosts: [], investments: [], savings: [], prices: [], snapshots: [], settings: {}, trades: [], rebates: [], month: today().slice(0, 7), flash: null };
 // 隱私模式：金額顯示成 *****；開關記在這台裝置（手機設了不影響電腦）
 const MASK = "*****";
 state.privacy = (() => {
@@ -333,7 +334,7 @@ async function api(path, opts = {}) {
   return data;
 }
 async function reload() {
-  [state.entries, state.categories, state.accounts, state.currencies, state.holdings, state.loans, state.policies, state.autopays, state.fixedcosts, state.snapshots, state.settings, state.trades, state.rebates, state.investments, state.prices] = await Promise.all([
+  [state.entries, state.categories, state.accounts, state.currencies, state.holdings, state.loans, state.policies, state.autopays, state.fixedcosts, state.snapshots, state.settings, state.trades, state.rebates, state.investments, state.prices, state.savings] = await Promise.all([
     api("/api/entries?month="),
     api("/api/categories"),
     api("/api/accounts"),
@@ -349,6 +350,7 @@ async function reload() {
     api("/api/rebates"),
     api("/api/investments"),
     api("/api/prices"),
+    api("/api/savings"),
   ]);
   tzOffset = Number(state.settings.tz_offset);
 }
@@ -753,6 +755,7 @@ function flowItems(type, view) {
 const FIXED_VIEWS = [["item", "依項目"], ["category", "依分類"]];
 const FLOW_VIEWS = [["category", "依分類"], ["account", "依帳戶"]];
 const INVEST_VIEWS = [["item", "依項目"], ["account", "依證券戶"]];
+const SAVING_VIEWS = [["item", "依項目"], ["account", "依轉入帳戶"]];
 
 // 首頁的環形圖：key 用來記住各自的「依類別／依帳戶」選擇
 const DONUTS = {
@@ -772,6 +775,8 @@ const DONUTS = {
     items: (view) => fixedDonutItems(view, true), empty: "沒有年繳的固定開銷" },
   investMonthly: { title: "定期定額佔比", icon: "stock", cls: "box-success", center: "每月投入", views: INVEST_VIEWS,
     items: investDonutItems, empty: "還沒有啟用中的定期定額" },
+  savingMonthly: { title: "固定儲蓄佔比", icon: "coin", cls: "box-info", center: "每月儲蓄", views: SAVING_VIEWS,
+    items: savingDonutItems, empty: "還沒有啟用中的固定儲蓄" },
   income: { title: "收入分類佔比", icon: "in", cls: "box-success", center: "收入總額", views: FLOW_VIEWS,
     items: (view) => flowItems("income", view), empty: "這個月沒有收入紀錄" },
 };
@@ -2935,6 +2940,109 @@ function investPage() {
   };
 }
 
+// ===== 固定儲蓄：每月固定從某帳戶轉到另一個帳戶；只做統計，不會自動轉帳 =====
+// 「當月已轉」：m 月份所有「轉出帳戶 → 轉入帳戶」、同幣別的轉帳（不用另外標記）
+function savingItems(m = state.month) {
+  return state.savings.map((p) => {
+    const days = investDays(p.days);
+    const from = findAccount(p.from_account_id), to = findAccount(p.to_account_id);
+    const times = Math.max(1, days.length); // 沒填日期＝每月一次
+    const done = state.entries.filter((r) => r.type === "transfer" && r.from_account_id === p.from_account_id
+      && r.to_account_id === p.to_account_id && r.currency === p.currency && r.date.startsWith(m));
+    return {
+      ...p, dayList: days, from, to, times, label: p.name || `${from?.name ?? "？"} → ${to?.name ?? "？"}`,
+      perMonth: p.amount * times, monthly: toBase(p.amount * times, p.currency),
+      done: done.reduce((s, r) => s + r.amount, 0), doneCount: done.length, next: days.length ? nextInvestDate(days) : null,
+    };
+  });
+}
+
+function savingDonutItems(view) {
+  const items = savingItems().filter((x) => x.active && x.monthly > 0);
+  const itemOf = (x) => ({ name: x.label, value: Math.round(x.monthly), href: x.to && accountHref(x.to),
+    sub: `每月 ${x.times} 次 × ${money(x.amount, x.currency)}` });
+  if (view === "item") return topAccounts(items.map(itemOf), "項");
+  const order = state.accounts.map((a) => a.id);
+  const ids = [...new Set(items.map((x) => x.to_account_id))].sort((x, y) => order.indexOf(x) - order.indexOf(y));
+  return topAccounts(ids.map((id) => {
+    const list = items.filter((x) => x.to_account_id === id);
+    return { name: findAccount(id)?.name ?? "？", value: list.reduce((s, x) => s + Math.round(x.monthly), 0), href: accountHref(findAccount(id)),
+      detail: () => list.map(itemOf) };
+  }).filter((x) => x.value > 0), "個帳戶");
+}
+
+function savingPage() {
+  const all = savingItems();
+  const active = all.filter((x) => x.active);
+  const monthly = active.reduce((s, x) => s + Math.round(x.monthly), 0);
+  const times = active.reduce((s, x) => s + x.times, 0);
+  const done = active.reduce((s, x) => s + toBase(x.done, x.currency), 0);
+  const doneCount = active.reduce((s, x) => s + x.doneCount, 0);
+  const upcoming = active.filter((x) => x.next).sort((x, y) => x.next.localeCompare(y.next));
+  const next = upcoming[0];
+  const paused = all.length - active.length;
+
+  const codes = state.currencies.map((c) => c.code);
+  const accOptions = (sel) => state.accounts.filter((a) => a.kind !== "securities").map((a) =>
+    `<option value="${a.id}"${a.id === sel ? " selected" : ""}>${esc(a.name)}</option>`).join("");
+  const field = (p, key, cls, attrs = "") =>
+    `<input class="form-control input-sm ${cls}" data-sav-field="${key}" data-sav-id="${p.id}" value="${esc(p[key])}" ${attrs}>`;
+  const table = all.length
+    ? `<div class="table-wrap"><table class="table autopays saving-table">
+        <thead><tr><th>名稱</th><th>轉出帳戶</th><th>轉入帳戶</th><th>每次金額</th><th>轉帳日</th><th class="text-right">每月</th>
+          <th class="text-right nowrap">${monthLabel(state.month)}已轉</th><th></th></tr></thead>
+        <tbody>${all.map((x) => `<tr class="${x.active ? "" : "row-muted"}">
+          <td>${field(x, "name", "w-name", `placeholder="${esc(`${x.from?.name ?? ""} → ${x.to?.name ?? ""}`)}"`)}</td>
+          <td><select class="form-control input-sm" data-sav-field="from_account_id" data-sav-id="${x.id}">${accOptions(x.from_account_id)}</select></td>
+          <td><select class="form-control input-sm" data-sav-field="to_account_id" data-sav-id="${x.id}">${accOptions(x.to_account_id)}</select></td>
+          <td class="nowrap"><div class="input-row">
+            <select class="form-control input-sm cur-mini" data-sav-field="currency" data-sav-id="${x.id}" aria-label="幣別">${codes.map((c) =>
+              `<option${c === x.currency ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
+            ${field(x, "amount", "w-num", 'type="number" min="0.01" step="any" inputmode="decimal"')}</div></td>
+          <td>${field(x, "days", "w-days", 'inputmode="numeric" placeholder="不指定" title="轉帳日，例如 5 或 5,20；留空＝每月一次"')}</td>
+          <td class="text-right nowrap">${x.times} 次<br><span class="amount muted">${money(x.perMonth, x.currency)}</span></td>
+          <td class="text-right amount nowrap">${x.doneCount ? money(x.done, x.currency) : `<span class="muted">—</span>`}<br><small class="muted">已轉 ${x.doneCount}／${x.times} 次</small></td>
+          <td class="text-right nowrap">
+            <button class="btn btn-xs btn-primary" data-sav-post="${x.id}" title="記一筆今天的轉帳">${icon("plus")} 記一筆</button>
+            <button class="btn btn-xs btn-default" data-sav-toggle="${x.id}">${x.active ? "暫停" : "啟用"}</button>
+            <button class="btn btn-xs btn-default" data-sav-del="${x.id}" title="刪除">${icon("trash")}</button>
+          </td>
+        </tr>`).join("")}</tbody>
+        <tfoot><tr><td colspan="5"><strong>合計（啟用中，換算台幣）</strong></td><td class="text-right amount"><strong>${money(Math.round(monthly))}</strong></td>
+          <td class="text-right amount">${money(Math.round(done))}</td><td></td></tr></tfoot>
+      </table></div>`
+    : `<p class="empty">還沒有固定儲蓄</p>`;
+
+  return {
+    title: "固定儲蓄",
+    sub: "每個月固定轉去存起來的錢",
+    crumbs: ["首頁", "固定儲蓄"],
+    after: () => bindDonuts(),
+    html: `
+      <div class="grid grid-4">
+        ${infoBox("aqua", "coin", "每月儲蓄合計", money(Math.round(monthly)), `${active.length} 項・每月 ${times} 次${paused ? `・另有 ${paused} 項暫停中` : ""}`)}
+        ${infoBox("green", "calendar", "每年儲蓄合計", money(Math.round(monthly * 12)), "每月合計 × 12")}
+        ${infoBox("yellow", "transfer", `${monthLabel(state.month)}已轉`, money(Math.round(done)), `${doneCount} 筆轉帳`)}
+        ${infoBox("purple", "repeat", "下次轉帳", next ? next.next : "—",
+          next ? esc(upcoming.filter((x) => x.next === next.next).map((x) => x.label).join("、")) : active.length ? "沒有指定轉帳日" : "沒有啟用中的固定儲蓄")}
+      </div>
+      ${donutBox("savingMonthly", `<span class="muted hint-inline">每月儲蓄金額（換算台幣）</span>`)}
+      ${box(`${icon("list")} 固定儲蓄設定`, table, {
+        cls: "box-info", flush: true, tools: monthNav(),
+        footer: `<form class="inline-form" data-add-saving>
+            <input class="form-control" name="name" placeholder="名稱（可留空）">
+            <select class="form-control" name="from_account_id" aria-label="轉出帳戶" required><option value="">轉出帳戶</option>${accOptions(null)}</select>
+            <select class="form-control" name="to_account_id" aria-label="轉入帳戶" required><option value="">轉入帳戶</option>${accOptions(null)}</select>
+            <select class="form-control cur-mini" name="currency" aria-label="幣別">${codes.map((c) => `<option>${esc(c)}</option>`).join("")}</select>
+            <input class="form-control num-input" name="amount" type="number" min="0.01" step="any" inputmode="decimal" placeholder="每次金額" required>
+            <input class="form-control" name="days" inputmode="numeric" placeholder="轉帳日，例如 5（可留空）">
+            <button class="btn btn-default" type="submit">${icon("plus")} 新增</button>
+          </form>
+          <p class="muted hint">這裡只做統計，不會自動轉帳。「已轉」會自動對照當月所有「轉出帳戶 → 轉入帳戶」的轉帳；按「記一筆」可直接記一筆今天的轉帳。轉帳不算收入支出。</p>`,
+      })}`,
+  };
+}
+
 // ===== 資產變化：伺服器每天 17:00 記錄的資產快照 =====
 // 顏色依固定順序（series-1～4），跟著項目走
 const SNAP_SERIES = [
@@ -3177,6 +3285,7 @@ const PAGES = {
   edit: editPage,
   fixed: fixedPage,
   invest: investPage,
+  saving: savingPage,
   assets: assetsPage,
   prefs: prefsPage,
   calendar: calendarPage,
@@ -3284,6 +3393,27 @@ $("#content").addEventListener("click", async (e) => {
     const p = state.investments.find((x) => x.id === Number(invDel.dataset.invDel));
     if (confirm(`刪除定期定額「${`${p.symbol} ${p.name}`.trim()}」？`)) return mutate(() => api(`/api/investments/${p.id}`, { method: "DELETE" }));
     return;
+  }
+  const savToggle = e.target.closest("[data-sav-toggle]");
+  if (savToggle) {
+    const p = state.savings.find((x) => x.id === Number(savToggle.dataset.savToggle));
+    return mutate(() => putJson(`/api/savings/${p.id}`, { active: !p.active }));
+  }
+  const savDel = e.target.closest("[data-sav-del]");
+  if (savDel) {
+    const x = savingItems().find((p) => p.id === Number(savDel.dataset.savDel));
+    if (confirm(`刪除固定儲蓄「${x.label}」？（已記的轉帳會保留）`)) return mutate(() => api(`/api/savings/${x.id}`, { method: "DELETE" }));
+    return;
+  }
+  const savPost = e.target.closest("[data-sav-post]");
+  if (savPost) {
+    const x = savingItems().find((p) => p.id === Number(savPost.dataset.savPost));
+    if (!confirm(`記一筆轉帳：${today()} ${x.from?.name} → ${x.to?.name} ${money(x.amount, x.currency)}？`)) return;
+    return mutate(async () => {
+      await postJson("/api/entries", { type: "transfer", date: today(), from_account_id: x.from_account_id, to_account_id: x.to_account_id,
+        amount: x.amount, currency: x.currency, note: x.name || "固定儲蓄" });
+      state.flash = ["success", `已記錄轉帳：${x.label}`];
+    });
   }
   const fcToggle = e.target.closest("[data-fc-toggle]");
   if (fcToggle) {
@@ -3601,6 +3731,8 @@ $("#content").addEventListener("change", (e) => {
   if (cur) return mutate(() => putJson(`/api/currencies/${cur.dataset.curId}`, { [cur.dataset.curField]: cur.value }));
   const hold = e.target.closest("[data-hold-field]");
   if (hold) return mutate(() => putJson(`/api/holdings/${hold.dataset.holdId}`, { [hold.dataset.holdField]: hold.value }));
+  const sav = e.target.closest("[data-sav-field]");
+  if (sav) return mutate(() => putJson(`/api/savings/${sav.dataset.savId}`, { [sav.dataset.savField]: sav.value }));
   const inv = e.target.closest("[data-inv-field]");
   if (inv) return mutate(() => putJson(`/api/investments/${inv.dataset.invId}`, { [inv.dataset.invField]: inv.value }));
   const fc = e.target.closest("[data-fc-field]");
@@ -3682,6 +3814,17 @@ $("#content").addEventListener("submit", (e) => {
       state.flash = ["success", editingId ? "已修改股票交易，持股與損益已重新計算"
         : side === "sell" ? `已記錄賣出，已實現損益 ${t.realized >= 0 ? "+" : ""}${money(t.realized, t.currency)}`
         : `已記錄買進，交割戶扣款 ${money(t.amount, t.currency)}`];
+    });
+  }
+
+  if (form.matches("[data-add-saving]")) {
+    e.preventDefault();
+    return mutate(async () => {
+      await postJson("/api/savings", {
+        name: f.name.value, from_account_id: f.from_account_id.value, to_account_id: f.to_account_id.value,
+        currency: f.currency.value, amount: f.amount.value, days: f.days.value,
+      });
+      state.flash = ["success", "已新增固定儲蓄"];
     });
   }
 

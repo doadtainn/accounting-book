@@ -24,10 +24,11 @@
 | 位置 | 功能 |
 |---|---|
 | 頂欄 | ☰ 收合側欄、👁 隱私模式（`#privacyToggle`）、📅 行事曆、＋ 新增交易 |
-| 側欄 | 首頁、固定開銷、固定投資、資產變化、行事曆、支出／收入／轉帳列表、新增交易；帳戶／證券戶／信用卡／貸款／保險五區（各帳戶右側顯示餘額，`MENU` 的 `{accounts: kind}` 展開）；證券戶標題右邊「更新股價」；分類統計；設定（系統設定、帳戶管理、分類設定、幣別設定） |
+| 側欄 | 首頁、固定開銷、固定投資、固定儲蓄、資產變化、行事曆、支出／收入／轉帳列表、新增交易；帳戶／證券戶／信用卡／貸款／保險五區（各帳戶右側顯示餘額，`MENU` 的 `{accounts: kind}` 展開）；證券戶標題右邊「更新股價」；分類統計；設定（系統設定、帳戶管理、分類設定、幣別設定） |
 | 首頁 | 本月收入／支出／結餘、淨資產；待確認的自動扣款；資產配置、負債配置、保障配置三個環形圖（可切換檢視，點擊開明細小視窗）；近 6 個月收支趨勢；本月支出分類；最近交易 |
 | 固定開銷 | 彙整「手動項目＋啟用中的自動扣款＋未還清貸款的月付＋未繳完保單的保費」，季繳／年繳換算成每月台幣；月繳、年繳兩個環形圖（依項目／依分類）、總表（含當月已記錄）、手動項目可直接編輯。只做統計，不會自動記帳 |
 | 固定投資 | 定期定額設定（證券戶可不填、代號、名稱留空自動抓、幣別、每次金額、扣款日如 `6,16,26`＝每月 3 次）；每月／每年投入合計、當月買進（記錄股票交易時選了「定期定額」的買進，用實際交割金額，並顯示已扣幾次）、下次扣款；「定期定額佔比」環形圖（依項目／依證券戶，每月投入換算台幣）、當月扣款日程。只做統計，不會自動記股票交易 |
+| 固定儲蓄 | 每月固定從某帳戶轉到另一個帳戶（名稱可留空＝「轉出 → 轉入」、每次金額、幣別、轉帳日可留空或填多天）；每月／每年儲蓄合計、當月已轉（自動對照當月所有「轉出 → 轉入」的同幣別轉帳，不用標記）、下次轉帳；「固定儲蓄佔比」環形圖（依項目／依轉入帳戶）；每列「記一筆」直接記一筆今天的轉帳。只做統計，不會自動轉帳 |
 | 資產變化 | 伺服器每天定時（預設 17:00）先更新匯率、股價，再記錄現金資產／證券資產／債務／淨資產（`asset_snapshots`）；同一張圖：現金、證券、債務畫直方，淨資產畫折線；30／90／120 天／1 年切換；組數太多就改每週、每月最後一筆；每日紀錄表 |
 | 行事曆 | 月曆格子顯示每天收入（綠）支出（紅）、有轉帳標藍點；下方嵌「新增交易」表單（點日期換日期，用來補登），再下方是當天交易 |
 | 支出／收入頁 | 上方分類佔比環形圖（依分類／依帳戶）；點一塊開明細：子分類佔比、與上月比較、該分類每筆交易（金額由大到小）；下方是紀錄 |
@@ -78,6 +79,7 @@
 | `policies` | 保單設定；`policy_type` = protection（保障型）／savings（儲蓄型），`cash_value` 保單價值。 |
 | `fixed_costs` | 手動固定開銷（名稱、金額、幣別、`frequency` 1／3／6／12 個月、分類、可不填的 `account_id`、`active`）。只用於統計；API 路徑是 `fixedcosts`。`kind`／`to_account_id` 欄位目前沒有使用。 |
 | `investments` | 固定投資（定期定額）：`account_id` 證券戶（可 NULL）、`symbol`、`name`、`currency`、`amount` 每次金額、`days` 扣款日（逗號分隔、排序去重，31 號遇小月算月底）、`active`、`sort`。只用於統計；刪帳戶時 `account_id` 設 NULL。股票交易用 `trades.investment_id` 標記屬於哪個定期定額。 |
+| `savings` | 固定儲蓄：`name`（可空）、`from_account_id`／`to_account_id`（必填、不能相同，兩邊都要有該幣別）、`currency`、`amount`、`days`（可空＝每月一次）、`active`、`note`、`sort`。只用於統計；刪帳戶時一併刪除相關的固定儲蓄。 |
 | `autopays` | 自動扣款（每月 `day` 號、金額、分類、`auto_post` 自動入帳或提醒、`last_posted` 已記到哪天）。 |
 | `settings` | 系統設定 key/value：`snapshot_time`（HH:MM）、`snapshot_enabled`（1／0）、`tz_offset`（與 UTC 相差的分鐘，台灣 480）。 |
 | `price_history` | 股價歷史（主鍵 `date`＋`holding_id`）：每天收盤價，日期是交易所當地日期。`backfill_prices()` 從開始記帳那天（最早的資產紀錄或交易）補抓 Yahoo 日線，已有的只重抓最近 7 天；開機與每日排程都會跑，`POST /api/prices/refresh` 可手動。已下市的不抓。刪持股時一併刪除。 |
@@ -106,9 +108,9 @@
 
 全部在 `/api/...`，JSON；錯誤回 400 `{"error": "中文訊息"}`。
 
-- `GET` entries（`?month=YYYY-MM`，空字串＝全部）／categories／accounts（含 `currencies` 陣列）／currencies／holdings／trades／rebates／loans／policies／autopays／fixedcosts／investments／prices／snapshots／settings
-- `POST` entries、categories、accounts、currencies（匯率留空自動查）、holdings、rebates、trades（`holding_id`，或新股票給 `symbol`＋`currency`，買進時自動建持股）、autopays、fixedcosts、investments、snapshots（手動記錄今天）；`currencies/refresh`；`prices/refresh`（補抓股價歷史）；`holdings/refresh`（`{account_id?}`）；`accounts/<id>/currencies`；`loans/<id>/payments|recalculate|reconcile`；`policies/<id>/payments`；`autopays/<id>/post`
-- `PUT` `settings`；`<表>/<id>`（含 `entries/<id>` 修改交易、`trades/<id>`）；`<accounts|categories|currencies|holdings|autopays|fixedcosts|investments>/order`（`{ids}` 拖曳排序）；`accounts/<id>/currencies/<代碼>`（初始餘額）
+- `GET` entries（`?month=YYYY-MM`，空字串＝全部）／categories／accounts（含 `currencies` 陣列）／currencies／holdings／trades／rebates／loans／policies／autopays／fixedcosts／investments／savings／prices／snapshots／settings
+- `POST` entries、categories、accounts、currencies（匯率留空自動查）、holdings、rebates、trades（`holding_id`，或新股票給 `symbol`＋`currency`，買進時自動建持股）、autopays、fixedcosts、investments、savings、snapshots（手動記錄今天）；`currencies/refresh`；`prices/refresh`（補抓股價歷史）；`holdings/refresh`（`{account_id?}`）；`accounts/<id>/currencies`；`loans/<id>/payments|recalculate|reconcile`；`policies/<id>/payments`；`autopays/<id>/post`
+- `PUT` `settings`；`<表>/<id>`（含 `entries/<id>` 修改交易、`trades/<id>`）；`<accounts|categories|currencies|holdings|autopays|fixedcosts|investments|savings>/order`（`{ids}` 拖曳排序）；`accounts/<id>/currencies/<代碼>`（初始餘額）
 - `DELETE` `<表>/<id>`；`accounts/<id>/currencies/<代碼>`；`loans/<id>/payments/<轉帳id>`（本金＋配對利息一起刪）
 - 刪除有保護：帳戶有交易、股票交易或持股不能刪；持股有股票交易不能刪；幣別被使用不能刪；帳戶最後一個幣別不能移除。
 
@@ -129,7 +131,7 @@
   - `convertTree()` ＋ MutationObserver；`WeakMap` 記住已翻過的節點（日文翻譯也有漢字，不記住會無限重翻）；`translate="no"` 的元素不翻；`alert／confirm／prompt` 也翻譯。
   - `<option>` 只改 `label`，`option.text`／`value` 維持繁體。**不要用讀取畫面文字的方式取得要存的資料。**
 - 表格內直接編輯的欄位：`change` 事件就 PUT 儲存。
-- 環形圖：`DONUTS` 註冊表（`asset`、`debt`、`protection`、`expense`、`income`、`fixedMonthly`、`fixedYearly`、`investMonthly`）。**`DONUTS` 是頂層常數，裡面引用的常數必須宣告在 `DONUTS` 之前**，否則載入時 TDZ 錯誤、整個畫面空白。項目可帶 `detail()`、`href`、`note`、`records`；頁面要在 `after` 呼叫 `bindDonuts()`。
+- 環形圖：`DONUTS` 註冊表（`asset`、`debt`、`protection`、`expense`、`income`、`fixedMonthly`、`fixedYearly`、`investMonthly`、`savingMonthly`）。**`DONUTS` 是頂層常數，裡面引用的常數必須宣告在 `DONUTS` 之前**，否則載入時 TDZ 錯誤、整個畫面空白。項目可帶 `detail()`、`href`、`note`、`records`；頁面要在 `after` 呼叫 `bindDonuts()`。
 - 伺服器對所有回應加 `Cache-Control: no-cache`；「看不到新功能」時先懷疑瀏覽器快取。
 
 ### 視覺
