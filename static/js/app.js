@@ -108,7 +108,7 @@ const shiftMonth = (m, delta) => {
 };
 
 // ===== 資料 =====
-const state = { entries: [], categories: [], accounts: [], currencies: [], holdings: [], loans: [], policies: [], autopays: [], fixedcosts: [], investments: [], savings: [], prices: [], snapshots: [], settings: {}, trades: [], rebates: [], month: today().slice(0, 7), flash: null };
+const state = { entries: [], categories: [], accounts: [], currencies: [], holdings: [], loans: [], policies: [], autopays: [], fixedcosts: [], investments: [], savings: [], prices: [], snapshots: [], settings: {}, trades: [], rebates: [], futures: [], month: today().slice(0, 7), flash: null };
 // 隱私模式：金額顯示成 *****；開關記在這台裝置（手機設了不影響電腦）
 const MASK = "*****";
 state.privacy = (() => {
@@ -269,11 +269,13 @@ function accountEffects(r, id) {
 // 股票交割對交割戶的影響：買進扣款、賣出入帳
 const rebateDelta = (r, id, code) => (r.bank_id === id && r.currency === code ? r.amount : 0); // 手續費折讓入帳
 const tradeDelta = (t, id, code) => (t.bank_id === id && t.currency === code ? (t.side === "sell" ? t.amount : -t.amount) : 0);
+const futuresDelta = (t, id, code) => (t.account_id === id && t.currency === code ? t.pnl : 0); // 期貨平倉損益直接增減保證金
 function balance(id, code) {
   const initial = findAccount(id)?.currencies.find((h) => h.currency === code)?.initial_balance ?? 0;
   const cash = state.entries.reduce((b, r) => b + accountDelta(r, id, code), initial);
   const traded = state.trades.reduce((b, t) => b + tradeDelta(t, id, code), cash);
-  return state.rebates.reduce((b, r) => b + rebateDelta(r, id, code), traded);
+  const rebated = state.rebates.reduce((b, r) => b + rebateDelta(r, id, code), traded);
+  return state.futures.reduce((b, t) => b + futuresDelta(t, id, code), rebated);
 }
 // 帳戶所有幣別換算成台幣的總額
 function balanceBase(id) {
@@ -338,7 +340,7 @@ async function api(path, opts = {}) {
   return data;
 }
 async function reload() {
-  [state.entries, state.categories, state.accounts, state.currencies, state.holdings, state.loans, state.policies, state.autopays, state.fixedcosts, state.snapshots, state.settings, state.trades, state.rebates, state.investments, state.prices, state.savings] = await Promise.all([
+  [state.entries, state.categories, state.accounts, state.currencies, state.holdings, state.loans, state.policies, state.autopays, state.fixedcosts, state.snapshots, state.settings, state.trades, state.rebates, state.investments, state.prices, state.savings, state.futures] = await Promise.all([
     api("/api/entries?month="),
     api("/api/categories"),
     api("/api/accounts"),
@@ -355,6 +357,7 @@ async function reload() {
     api("/api/investments"),
     api("/api/prices"),
     api("/api/savings"),
+    api("/api/futures"),
   ]);
   tzOffset = Number(state.settings.tz_offset);
 }
@@ -1780,6 +1783,105 @@ function rebateBox(a, bank, year, list, yearNav) {
   });
 }
 
+// ----- 期貨平倉：只記已實現的損益淨額，直接增減保證金，不算收入支出 -----
+const FUT_SIDES = { long: { name: "多單", cls: "tag-buy" }, short: { name: "空單", cls: "tag-sell" } };
+const futuresOf = (accountId) => state.futures.filter((t) => t.account_id === accountId);
+const futuresBase = (list) => list.reduce((s, t) => s + toBase(t.pnl, t.currency), 0);
+
+function futuresSection(a) {
+  const all = futuresOf(a.id);
+  const year = state.tradeYear ?? state.month.slice(0, 4);
+  const rows = all.filter((t) => t.date.startsWith(year));
+  const editing = all.find((t) => t.id === state.editFutures);
+  const codes = accountCodes(a);
+  const v = editing ?? { date: today(), product: "", side: "", lots: "", pnl: null, currency: codes[0] ?? BASE, note: "" };
+  const loss = v.pnl < 0;
+  const gainSum = (list) => futuresBase(list.filter((t) => t.pnl > 0));
+  const lossSum = (list) => futuresBase(list.filter((t) => t.pnl < 0));
+  const cell = (n) => (n ? plText(Math.round(n)) : "—");
+
+  const months = Array.from({ length: 12 }, (_, i) => `${year}-${pad2(i + 1)}`).map((m) => ({ m, list: rows.filter((t) => t.date.startsWith(m)) }));
+  const monthTable = `<div class="table-wrap"><table class="table table-hover">
+      <thead><tr><th>月份</th><th class="text-right">筆數</th><th class="text-right">獲利</th><th class="text-right">虧損</th><th class="text-right">損益</th></tr></thead>
+      <tbody>${months.map(({ m, list }) => `<tr class="${list.length ? "" : "row-muted"}">
+        <td class="nowrap">${Number(m.slice(5))} 月</td><td class="text-right">${list.length || "—"}</td>
+        <td class="text-right">${cell(gainSum(list))}</td><td class="text-right">${cell(lossSum(list))}</td>
+        <td class="text-right">${cell(futuresBase(list))}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td class="nowrap"><strong>${year} 年合計</strong></td><td class="text-right">${rows.length}</td>
+        <td class="text-right">${cell(gainSum(rows))}</td><td class="text-right">${cell(lossSum(rows))}</td>
+        <td class="text-right"><strong>${plText(Math.round(futuresBase(rows)))}</strong></td></tr></tfoot>
+    </table></div>`;
+
+  const list = rows.length
+    ? `<div class="table-wrap"><table class="table table-hover">
+        <thead><tr><th>日期</th><th>商品</th><th>多空</th><th class="text-right">口數</th><th class="text-right">平倉損益</th><th>備註</th><th></th></tr></thead>
+        <tbody>${rows.map((t) => `<tr class="${t.id === state.editFutures ? "row-editing" : ""}">
+          <td class="nowrap">${t.date}</td>
+          <td class="nowrap">${esc(t.product) || `<span class="muted">—</span>`}</td>
+          <td class="nowrap">${t.side ? `<span class="code-tag ${FUT_SIDES[t.side].cls}">${FUT_SIDES[t.side].name}</span>` : `<span class="muted">—</span>`}</td>
+          <td class="text-right">${t.lots ? shareText(t.lots) : "—"}</td>
+          <td class="text-right">${plText(t.pnl, t.currency)}</td>
+          <td class="muted">${esc(t.note) || "—"}</td>
+          <td class="text-right nowrap">
+            <button class="btn btn-xs btn-default" data-fut-edit="${t.id}" title="修改">${icon("edit")}</button>
+            <button class="btn btn-xs btn-default" data-fut-del="${t.id}" title="刪除">${icon("trash")}</button></td>
+        </tr>`).join("")}</tbody>
+      </table></div>`
+    : `<p class="empty">${year} 年沒有期貨平倉</p>`;
+
+  const products = [...new Set(all.map((t) => t.product).filter(Boolean))];
+  const form = `<form class="trade-form" data-fut-form="${a.id}" autocomplete="off">
+      <div class="form-group"><label>結果</label><div class="btn-group" role="radiogroup">
+        ${[["gain", "獲利", "btn-danger", !loss], ["loss", "虧損", "btn-success", loss]].map(([k, name, cls, on]) =>
+          `<label class="btn btn-sm ${on ? cls : "btn-default"} side-btn" data-on="${cls}"><input type="radio" name="result" value="${k}"${on ? " checked" : ""} hidden>${name}</label>`).join("")}
+      </div></div>
+      <div class="form-group"><label for="fu-pnl">平倉損益</label><div class="input-row">
+        <input class="form-control" id="fu-pnl" name="pnl" type="number" min="0.01" step="any" inputmode="decimal" value="${v.pnl == null ? "" : Math.abs(v.pnl)}" required placeholder="淨額，已扣手續費與稅">
+        ${codes.length > 1 ? `<select class="form-control cur-select" name="currency" aria-label="幣別">${currencyOptions(codes, v.currency)}</select>`
+          : `<input type="hidden" name="currency" value="${esc(v.currency)}">`}
+      </div></div>
+      <div class="form-group"><label for="fu-date">日期</label><input class="form-control" id="fu-date" name="date" type="date" value="${esc(v.date)}" required></div>
+      <div class="form-group"><label for="fu-product">商品</label><div>
+        <input class="form-control" id="fu-product" name="product" list="fu-products" value="${esc(v.product)}" placeholder="選填，例如：小台、微台">
+        <datalist id="fu-products">${products.map((p) => `<option value="${esc(p)}"></option>`).join("")}</datalist></div></div>
+      <div class="form-group"><label for="fu-side">多空</label>
+        <select class="form-control" id="fu-side" name="side"><option value="">（不填）</option>
+          ${Object.entries(FUT_SIDES).map(([k, s]) => `<option value="${k}"${v.side === k ? " selected" : ""}>${s.name}</option>`).join("")}</select></div>
+      <div class="form-group"><label for="fu-lots">口數</label><input class="form-control" id="fu-lots" name="lots" type="number" min="1" step="1" inputmode="numeric" value="${v.lots ?? ""}" placeholder="選填"></div>
+      <div class="form-group"><label for="fu-note">備註</label><input class="form-control" id="fu-note" name="note" value="${esc(v.note)}" placeholder="選填"></div>
+      <div class="box-footer-row">
+        <span class="muted">直接增減保證金，不算收入支出</span>
+        <span>${editing ? `<button class="btn btn-default" type="button" data-fut-cancel>取消</button> ` : ""}
+        <button class="btn btn-primary" type="submit">${editing ? "儲存修改" : "記錄平倉"}</button></span>
+      </div>
+    </form>`;
+
+  const yearNav = `<div class="btn-group">
+      <button class="btn btn-default btn-sm" data-trade-year="-1" aria-label="前一年">‹</button>
+      <span class="btn btn-default btn-sm static">${year} 年</span>
+      <button class="btn btn-default btn-sm" data-trade-year="1" aria-label="後一年">›</button></div>`;
+  const foreign = codes.some((c) => c !== BASE) ? "換算台幣" : "";
+  const thisYear = state.month.slice(0, 4);
+  return `
+    <div class="grid grid-4">
+      ${infoBox("aqua", "calendar", `${monthLabel(state.month)}平倉損益`, plText(Math.round(futuresBase(all.filter((t) => t.date.startsWith(state.month))))), foreign)}
+      ${infoBox("yellow", "chart", `${thisYear} 年平倉損益`, plText(Math.round(futuresBase(all.filter((t) => t.date.startsWith(thisYear))))), foreign)}
+      ${infoBox("purple", "scale", "累計平倉損益", plText(Math.round(futuresBase(all))), `${all.length} 筆`)}
+    </div>
+    <div class="grid grid-2">
+      ${box(`${icon(editing ? "edit" : "plus")} ${editing ? "修改期貨平倉" : "記錄期貨平倉"}`, form, { cls: editing ? "box-warning" : "box-primary" })}
+      ${box(`${icon("chart")} 每月平倉損益`, monthTable, { cls: "box-default", flush: true, tools: yearNav })}
+    </div>
+    ${box(`${icon("list")} 期貨平倉紀錄 <small class="muted">${year} 年</small>`, list, { cls: "box-default", flush: true, tools: yearNav })}`;
+}
+
+function bindFuturesForm() {
+  const form = $("[data-fut-form]");
+  form?.addEventListener("change", () => form.querySelectorAll(".side-btn").forEach((b) => {
+    b.className = `btn btn-sm side-btn ${b.querySelector("input").checked ? b.dataset.on : "btn-default"}`;
+  }));
+}
+
 // 交易表單：切換買賣、股票；交割金額已含手續費與稅，顯示含費均價
 function bindTradeForm(a) {
   const form = $("[data-trade-form]");
@@ -2337,7 +2439,8 @@ function accountPage(arg, tab) {
   const flow = (sign) => rows.reduce((s, r) =>
     s + accountEffects(r, cashAcc.id).reduce((x, e) => x + Math.max(0, sign * toBase(e.delta, e.code)), 0), 0)
     + monthTrades.reduce((s, t) => s + Math.max(0, sign * toBase(tradeDelta(t, cashAcc.id, t.currency), t.currency)), 0)
-    + (sign > 0 ? rebateBase(monthRebates) : 0);
+    + (sign > 0 ? rebateBase(monthRebates) : 0)
+    + futuresOf(cashAcc.id).filter((t) => t.date.startsWith(state.month)).reduce((s, t) => s + Math.max(0, sign * toBase(t.pnl, t.currency)), 0);
   const multi = codes.length > 1;
   // 證券戶沒有交割戶時不能記一般交易（證券戶只做股票交易）
   const addButtons = a.kind === "securities" && !bank ? "" : Object.entries(TYPES).map(([type, t]) =>
@@ -2449,6 +2552,7 @@ function accountPage(arg, tab) {
       if (a.kind === "securities" && tab !== "pl") bindTradeForm(a);
       if (a.kind === "securities" && tab === "pl") document.querySelectorAll("[data-pl-chart]").forEach(drawPlChart);
       if (a.kind === "insurance") bindPolicyForms(a);
+      if (a.kind === "futures") bindFuturesForm();
     },
     html: isSecurities && tab === "pl" ? secTabs(a, tab) + plSection(a) : `
       ${isSecurities ? secTabs(a, tab) : ""}
@@ -2460,6 +2564,7 @@ function accountPage(arg, tab) {
       </div>`}
       ${isSecurities ? holdingsBox(a) : ""}
       ${isSecurities ? tradeSection(a, bank) : ""}
+      ${a.kind === "futures" ? futuresSection(a) : ""}
       ${a.kind === "credit" ? autopayBox(a) : ""}
       ${a.kind === "loan" ? loanSection(a) : ""}
 
@@ -3333,7 +3438,7 @@ function menuHtml(route, arg) {
 
 function render() {
   const [route = "", arg, arg2] = location.hash.replace(/^#\/?/, "").split("/");
-  if (route !== "account") state.editTrade = state.editRebate = null;
+  if (route !== "account") state.editTrade = state.editRebate = state.editFutures = null;
   const page = (PAGES[route] || PAGES[""])(arg, arg2);
 
   document.title = tr(`${page.title} · 記帳本`);
@@ -3501,6 +3606,27 @@ $("#content").addEventListener("click", async (e) => {
       await api(`/api/trades/${t.id}`, { method: "DELETE" });
       if (state.editTrade === t.id) state.editTrade = null;
       state.flash = ["success", "已刪除股票交易，持股與損益已重新計算"];
+    });
+  }
+  const futEdit = e.target.closest("[data-fut-edit]");
+  if (futEdit) {
+    state.editFutures = Number(futEdit.dataset.futEdit);
+    render();
+    $("[data-fut-form]")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
+  if (e.target.closest("[data-fut-cancel]")) {
+    state.editFutures = null;
+    return render();
+  }
+  const futDel = e.target.closest("[data-fut-del]");
+  if (futDel) {
+    const t = state.futures.find((x) => x.id === Number(futDel.dataset.futDel));
+    if (!confirm(`刪除這筆期貨平倉？\n${t.date} ${t.product} ${money(t.pnl, t.currency)}`)) return;
+    return mutate(async () => {
+      await api(`/api/futures/${t.id}`, { method: "DELETE" });
+      if (state.editFutures === t.id) state.editFutures = null;
+      state.flash = ["success", "已刪除期貨平倉"];
     });
   }
   const rebateEdit = e.target.closest("[data-rebate-edit]");
@@ -3789,6 +3915,20 @@ $("#content").addEventListener("submit", (e) => {
     e.preventDefault();
     const id = form.dataset.addAccCur;
     return mutate(() => postJson(`/api/accounts/${id}/currencies`, { currency: f.cur.value, initial_balance: f.initial.value || 0 }));
+  }
+
+  if (form.matches("[data-fut-form]")) {
+    e.preventDefault();
+    const pnl = Number(f.pnl.value) * (f.result.value === "loss" ? -1 : 1);
+    const body = { account_id: form.dataset.futForm, date: f.date.value, product: f.product.value, side: f.side.value,
+      lots: f.lots.value, pnl, currency: f.currency.value, note: f.note.value };
+    const editingId = state.editFutures;
+    return mutate(async () => {
+      if (editingId) await putJson(`/api/futures/${editingId}`, body);
+      else await postJson("/api/futures", body);
+      state.editFutures = null;
+      state.flash = ["success", `${editingId ? "已修改" : "已記錄"}期貨平倉 ${money(pnl, body.currency)}`];
+    });
   }
 
   if (form.matches("[data-rebate-form]")) {

@@ -35,7 +35,7 @@
 | 新增／修改交易 | 支出／收入／轉帳；主分類＋子分類；帳戶＋幣別（**不列證券戶**，證券戶只做股票交易）；跨幣別轉帳（換匯）要填轉入金額；轉入貸款可勾「額外還款」。交易列表每列有 ✏️ 修改（`#/edit/<id>`，存完回 `state.returnTo`）；貸款還款、利息、保費鎖住不能改（`entryLocked()`／`_entry_locked()`） |
 | 一般帳戶頁 | 各幣別餘額、本月流入流出、交易紀錄、幣別與初始餘額；銀行可設定為某證券戶的「證券交割戶」 |
 | 證券戶頁 | 持股表（已出清＝有交易且股數 0 的不顯示，見 `isClosed()`，交易表單也不列；代號、名稱、股數、成本、價格可直接改；均價、市值、損益、報酬率自動算；持股全是同一種外幣時，持股市值、未實現損益、合計用該幣別顯示（`holdingsDisplay()`，只影響這頁）；下市標記；拖曳排序；更新股價）；**股票交易**（買進／賣出，只填股數與**交割金額**（已含手續費與稅，顯示含費均價），本月／今年／累計已實現損益、每月損益表、交易紀錄可修改刪除；**必須綁定交割戶**）；有交割戶時顯示銀行餘額與交易。上方分頁「總覽／損益」：**損益**（`#/account/<id>/pl`，`plSection()`／`plEngine()`）顯示本日／本月／本年損益、每日損益（切月份）、每月損益（切年份），兩張表上方各有長條圖（紅漲綠跌）＋累計折線（`drawPlChart()`，資料由 `plSection` 放進 `plCharts`）；損益＝期末市值－期初市值＋賣出－買進＋折讓款，某天市值＝當天股數（期初＋當天以前的買賣重算）× `price_history` 收盤價 |
-| 期貨戶頁 | 保證金專戶：和一般帳戶頁相同（餘額、流入流出、交易紀錄）。入金出金用轉帳，平倉損益記成收入／支出；沒有部位與未平倉損益 |
+| 期貨戶頁 | 保證金專戶：餘額、流入流出、交易紀錄；入金出金用轉帳。**期貨平倉**（`futuresSection()`）：獲利／虧損＋損益淨額（已扣手續費與稅），商品、多空、口數選填；本月／今年／累計、每月損益表、紀錄可修改刪除。沒有未平倉部位與浮動損益 |
 | 信用卡頁 | 目前欠款、自動扣款（自動入帳／提醒確認） |
 | 貸款頁 | 貸款設定、記錄還款（本期／額外）、還款進度、還款紀錄（核對期數、標示同月重複、刪除整筆、重新編號並重算利息）、與銀行核對剩餘本金 |
 | 保險頁 | 保單設定、繳保費、繳費紀錄、下次繳費日；儲蓄型顯示保單價值與解約損益 |
@@ -75,6 +75,7 @@
 | `currencies` | 幣別與「1 單位 = 幾台幣」匯率；TWD 是本位幣（匯率固定 1、不能刪）。`rate_time`：從 Yahoo 更新的時間，空白＝手動設定。畫面顯示到小數點後 4 位。 |
 | `holdings` | 證券戶持股：代號、名稱、股數、總成本、目前價格、幣別、`price_time`、`delisted`（已下市，更新股價時略過）。`base_shares`／`base_cost`：期初持股（股票交易紀錄之前的部位）；**有交易時 `shares`／`cost` 由 `recalc_holding()` 重播算出**，手動改股數成本會回推期初（`_holding_base()`）。 |
 | `rebates` | 手續費折讓（券商先收足手續費、事後退回）：`account_id` 證券戶、`bank_id` 交割戶、日期、金額、幣別、備註。入帳到交割戶，不算收入（前端 `rebateDelta`、伺服器 `account_balance()` 都要算）；證券戶頁的每月損益表另列「折讓款」「損益＋折讓」。 |
+| `futures_trades` | 期貨平倉（API 路徑 `futures`）：`account_id` 期貨戶、`product`、`side` long／short／空白、`lots` 可空、`pnl` 損益淨額（虧損為負、不可為 0）、`currency`。直接增減期貨戶餘額（前端 `futuresDelta`、伺服器 `account_balance()`）。 |
 | `trades` | 股票交易：`side` buy／sell、股數（最少 1 股）、價格、手續費、證交稅、`amount` 交割金額（買＝成交價金＋費；賣＝成交價金－費－稅）。表單只填**交割金額**（已含手續費與稅），送出 `gross`＝交割金額、`fee`／`tax`＝0；舊交易的手續費、稅保留在資料裡。`price` 由伺服器用 `gross` ÷ 股數回推；API 只給 `price` 也可以、`investment_id` 這筆買進屬於哪個定期定額（只有買進可標記，必須是同證券戶或沒指定證券戶的；刪定期定額時設 NULL）、`bank_id` 交易當時的交割戶、`currency`（跟持股）。`cost_basis`／`realized` 由重播算（移動平均成本），不要手動寫。 |
 | `loans` | 貸款設定（借款金額、年利率、月付、期數、首期日、扣款帳戶、與銀行核對的 `bank_balance`／`bank_date`）。 |
 | `policies` | 保單設定；`policy_type` = protection（保障型）／savings（儲蓄型），`cash_value` 保單價值。 |
@@ -100,7 +101,7 @@
 - **貸款**：有年利率時，「本期還款」拆成利息（支出，金融保險 › 利息支出，`loan_kind=interest`）＋本金（轉帳）；利息 = 剩餘本金 × 年利率 ÷ 12（與銀行按日計息的小差額用「與銀行核對 → 調整最近一期」修正）。額外還款全算本金。
 - **保險**：保障型保費記成支出（金融保險 › 保險費），**不計入資產**；儲蓄型保費轉入保單，資產以 `cash_value`（有填時）為準。
 - **證券戶**：帳戶價值 = 自身現金 + 持股市值。有交割戶時，證券戶頁面顯示銀行餘額與交易，但**淨資產只算一次**（`accountWorth` 不含交割戶；`securitiesDisplayWorth` 只用於顯示）。
-- **期貨戶**：餘額算資產但不算存款：首頁是「期貨保證金」，資產快照歸在 `securities`；不能當交割戶。
+- **期貨戶**：餘額算資產但不算存款：首頁是「期貨保證金」，資產快照歸在 `securities`；不能當交割戶。**平倉損益不算收入支出**，存 `futures_trades`，不寫進 `entries`；有平倉紀錄的帳戶不能刪、不能改回一般帳戶。
 - **股票交易不算收入支出**：不寫進 `entries`，用 `trades` 表；交割金額直接影響交割戶餘額（前端 `balance()` 的 `tradeDelta`、伺服器 `account_balance()` 都要算進去）。新增、修改、刪除交易後一定 `recalc_holding()`：依日期重播「期初＋所有買賣」，賣超過當時持股就丟錯（整筆不寫入）。持股有交易時不能刪；帳戶有交易時不能刪。
 - **淨資產** = 資產（各帳戶正餘額＋持股市值＋儲蓄型保單價值）− 負債（信用卡、貸款、帳戶負餘額），見 `assetTotals()`。
 - **資產快照**：`asset_totals(conn)` 是前端 `assetTotals()` 的伺服器版（改一邊就要改另一邊）。`snapshot_scheduler()` 每分鐘檢查：過了 `settings.snapshot_time`（依 `tz_offset` 時區）且今天沒有 `auto=1` 的紀錄就 `take_snapshot()`（先 `refresh_rates()`、`refresh_prices()`）；開機晚了會補記當天，更早漏掉的日子不補。測試伺服器不啟動排程。
@@ -110,8 +111,8 @@
 
 全部在 `/api/...`，JSON；錯誤回 400 `{"error": "中文訊息"}`。
 
-- `GET` entries（`?month=YYYY-MM`，空字串＝全部）／categories／accounts（含 `currencies` 陣列）／currencies／holdings／trades／rebates／loans／policies／autopays／fixedcosts／investments／savings／prices／snapshots／settings
-- `POST` entries、categories、accounts、currencies（匯率留空自動查）、holdings、rebates、trades（`holding_id`，或新股票給 `symbol`＋`currency`，買進時自動建持股）、autopays、fixedcosts、investments、savings、snapshots（手動記錄今天）；`currencies/refresh`；`prices/refresh`（補抓股價歷史）；`holdings/refresh`（`{account_id?}`）；`accounts/<id>/currencies`；`loans/<id>/payments|recalculate|reconcile`；`policies/<id>/payments`；`autopays/<id>/post`
+- `GET` entries（`?month=YYYY-MM`，空字串＝全部）／categories／accounts（含 `currencies` 陣列）／currencies／holdings／trades／rebates／futures／loans／policies／autopays／fixedcosts／investments／savings／prices／snapshots／settings
+- `POST` entries、categories、accounts、currencies（匯率留空自動查）、holdings、rebates、futures、trades（`holding_id`，或新股票給 `symbol`＋`currency`，買進時自動建持股）、autopays、fixedcosts、investments、savings、snapshots（手動記錄今天）；`currencies/refresh`；`prices/refresh`（補抓股價歷史）；`holdings/refresh`（`{account_id?}`）；`accounts/<id>/currencies`；`loans/<id>/payments|recalculate|reconcile`；`policies/<id>/payments`；`autopays/<id>/post`
 - `PUT` `settings`；`<表>/<id>`（含 `entries/<id>` 修改交易、`trades/<id>`）；`<accounts|categories|currencies|holdings|autopays|fixedcosts|investments|savings>/order`（`{ids}` 拖曳排序）；`accounts/<id>/currencies/<代碼>`（初始餘額）
 - `DELETE` `<表>/<id>`；`accounts/<id>/currencies/<代碼>`；`loans/<id>/payments/<轉帳id>`（本金＋配對利息一起刪）
 - 刪除有保護：帳戶有交易、股票交易或持股不能刪；持股有股票交易不能刪；幣別被使用不能刪；帳戶最後一個幣別不能移除。

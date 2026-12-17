@@ -192,6 +192,20 @@ REBATES_SQL = """CREATE TABLE IF NOT EXISTS rebates (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 )"""
 
+# 期貨平倉：pnl 是已扣手續費與稅的損益淨額（虧損為負），直接增減期貨戶的保證金，不算收入支出
+FUTURES_TRADES_SQL = """CREATE TABLE IF NOT EXISTS futures_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    product TEXT NOT NULL DEFAULT '',
+    side TEXT NOT NULL DEFAULT '' CHECK (side IN ('', 'long', 'short')),
+    lots REAL,
+    pnl REAL NOT NULL CHECK (pnl <> 0),
+    currency TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+)"""
+
 # 貸款設定：每筆貸款一列（account_id 就是貸款帳戶的 id）
 LOANS_SQL = """CREATE TABLE IF NOT EXISTS loans (
     account_id INTEGER PRIMARY KEY,
@@ -435,6 +449,7 @@ def init_db():
         conn.execute(PRICE_HISTORY_SQL)
         conn.execute(TRADES_SQL)
         conn.execute(REBATES_SQL)
+        conn.execute(FUTURES_TRADES_SQL)
         if "investment_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(trades)")}:
             conn.execute("ALTER TABLE trades ADD COLUMN investment_id INTEGER")  # 這筆買進屬於哪個定期定額（NULL＝一般交易）
         account_cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)")}
@@ -526,6 +541,10 @@ def account_balance(conn, id_, code):
     ).fetchone()[0]
     total += conn.execute(
         "SELECT COALESCE(SUM(amount), 0) FROM rebates WHERE bank_id = ? AND currency = ?", (id_, code),
+    ).fetchone()[0]
+    # 期貨平倉損益直接增減保證金
+    total += conn.execute(
+        "SELECT COALESCE(SUM(pnl), 0) FROM futures_trades WHERE account_id = ? AND currency = ?", (id_, code),
     ).fetchone()[0]
     return total
 
@@ -982,6 +1001,10 @@ class Handler(SimpleHTTPRequestHandler):
             with db() as conn:
                 rows = conn.execute("SELECT * FROM rebates ORDER BY date DESC, id DESC").fetchall()
             return self._json([dict(r) for r in rows])
+        if url.path == "/api/futures":
+            with db() as conn:
+                rows = conn.execute("SELECT * FROM futures_trades ORDER BY date DESC, id DESC").fetchall()
+            return self._json([dict(r) for r in rows])
         if url.path == "/api/trades":
             with db() as conn:
                 rows = conn.execute("SELECT * FROM trades ORDER BY date DESC, id DESC").fetchall()
@@ -1039,6 +1062,7 @@ class Handler(SimpleHTTPRequestHandler):
             ("currencies", "refresh"): self._refresh_rates,
             ("trades",): self._create_trade,
             ("rebates",): self._create_rebate,
+            ("futures",): self._create_futures,
             ("autopays",): self._create_autopay,
             ("fixedcosts",): self._create_fixed_cost,
             ("investments",): self._create_investment,
@@ -1092,6 +1116,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "entries": self._update_entry,
                 "trades": self._update_trade,
                 "rebates": self._update_rebate,
+                "futures": self._update_futures,
             }.get(parts[0])
             if handler:
                 return self._run(lambda: handler(int(parts[1]), self._read_json()))
@@ -1122,6 +1147,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._run(self._delete_currency, id_)
             if parts[0] == "trades":
                 return self._run(self._delete_trade, id_)
+            if parts[0] == "futures":
+                with db() as conn:
+                    conn.execute("DELETE FROM futures_trades WHERE id = ?", (id_,))
+                return self._json({"ok": True})
             if parts[0] == "rebates":
                 with db() as conn:
                     conn.execute("DELETE FROM rebates WHERE id = ?", (id_,))
@@ -1310,6 +1339,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "UNION SELECT 1 FROM trades WHERE bank_id = ? UNION SELECT 1 FROM rebates WHERE bank_id = ?", (id_, id_, id_)
                 ).fetchone():
                     raise ValueError("這個帳戶是證券戶的交割戶，不能改成期貨戶")
+                if conn.execute("SELECT 1 FROM futures_trades WHERE account_id = ?", (id_,)).fetchone():
+                    raise ValueError("這個帳戶還有期貨平倉紀錄，不能改成一般帳戶")
                 conn.execute("UPDATE accounts SET kind = ? WHERE id = ?", (a["kind"], id_))
             if "settlement_for" in a:
                 target = a.get("settlement_for")
@@ -1348,6 +1379,9 @@ class Handler(SimpleHTTPRequestHandler):
             traded += conn.execute("SELECT COUNT(*) FROM rebates WHERE account_id = ? OR bank_id = ?", (id_, id_)).fetchone()[0]
             if traded:
                 raise ValueError(f"這個帳戶還有 {traded} 筆股票交易，請先刪除那些交易才能刪除帳戶")
+            closed = conn.execute("SELECT COUNT(*) FROM futures_trades WHERE account_id = ?", (id_,)).fetchone()[0]
+            if closed:
+                raise ValueError(f"這個帳戶還有 {closed} 筆期貨平倉，請先刪除那些紀錄才能刪除帳戶")
             held = conn.execute("SELECT COUNT(*) FROM holdings WHERE account_id = ?", (id_,)).fetchone()[0]
             if held:
                 raise ValueError(f"這個帳戶還有 {held} 檔持股，請先刪除持股才能刪除帳戶")
@@ -1396,6 +1430,9 @@ class Handler(SimpleHTTPRequestHandler):
                 "SELECT COUNT(*) FROM entries WHERE (account_id = ? OR from_account_id = ?) AND currency = ? "
                 "OR to_account_id = ? AND to_currency = ?",
                 (id_, id_, currency, id_, currency),
+            ).fetchone()[0]
+            used += conn.execute(
+                "SELECT COUNT(*) FROM futures_trades WHERE account_id = ? AND currency = ?", (id_, currency)
             ).fetchone()[0]
             if used:
                 raise ValueError(f"這個帳戶的 {currency} 還有 {used} 筆交易，不能移除")
@@ -2150,6 +2187,45 @@ class Handler(SimpleHTTPRequestHandler):
             f = self._rebate_fields(conn, {**dict(row), **r}, row["account_id"])
             conn.execute("UPDATE rebates SET date = ?, amount = ?, currency = ?, note = ? WHERE id = ?",
                          (f["date"], f["amount"], f["currency"], f["note"], id_))
+        self._json({"ok": True})
+
+    # ----- 期貨平倉 -----
+    def _futures_fields(self, conn, r, account_id=None):
+        account_id = int(account_id or r.get("account_id") or 0)
+        account = conn.execute("SELECT kind, name FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        if not account or account["kind"] != "futures":
+            raise ValueError("期貨平倉只能記在期貨戶")
+        when = text(r.get("date"))[:10]
+        date.fromisoformat(when)
+        currency = text(r.get("currency")) or BASE_CURRENCY
+        self._check_currency(conn, account_id, currency, f"期貨戶「{account['name']}」")
+        side = text(r.get("side"))
+        if side not in ("", "long", "short"):
+            raise ValueError("多空錯誤")
+        pnl = float(r.get("pnl") or 0)
+        if not pnl or pnl in (float("inf"), float("-inf")) or pnl != pnl:
+            raise ValueError("請填平倉損益")
+        lots = None if r.get("lots") in (None, "") else positive(r["lots"], "口數")
+        return {"account_id": account_id, "date": when, "product": text(r.get("product")), "side": side, "lots": lots,
+                "pnl": pnl, "currency": currency, "note": text(r.get("note"))}
+
+    def _create_futures(self, r):
+        with db() as conn:
+            f = self._futures_fields(conn, r)
+            cur = conn.execute(
+                "INSERT INTO futures_trades (account_id, date, product, side, lots, pnl, currency, note) "
+                "VALUES (:account_id, :date, :product, :side, :lots, :pnl, :currency, :note)", f)
+        self._json({"id": cur.lastrowid}, 201)
+
+    def _update_futures(self, id_, r):
+        with db() as conn:
+            row = conn.execute("SELECT * FROM futures_trades WHERE id = ?", (id_,)).fetchone()
+            if not row:
+                raise ValueError("找不到這筆期貨平倉")
+            f = self._futures_fields(conn, {**dict(row), **r}, row["account_id"])
+            conn.execute(
+                "UPDATE futures_trades SET date = :date, product = :product, side = :side, lots = :lots, pnl = :pnl, "
+                "currency = :currency, note = :note WHERE id = :id", {**f, "id": id_})
         self._json({"ok": True})
 
     def _delete_trade(self, id_):
