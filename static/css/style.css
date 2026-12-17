@@ -47,6 +47,7 @@
   --series-4: #c98500;
   --series-5: #d55181;
   --series-6: #008300;
+  --series-7: #9887ef; /* 只用於期貨保證金；不可和 --series-1 相鄰 */
   --series-other: #6b7178;
   --stock-up: #f0776a;    /* 股票賺錢（紅） */
   --stock-down: #4cc38a;  /* 股票賠錢（綠） */

@@ -11,6 +11,7 @@ const TYPES = {
 const ACCOUNT_KINDS = {
   bank: { name: "帳戶", icon: "bank", box: "box-primary", color: "aqua", example: "台新銀行", initialHint: "初始餘額" },
   securities: { name: "證券戶", icon: "stock", box: "box-warning", color: "yellow", example: "元大證券", initialHint: "初始餘額" },
+  futures: { name: "期貨戶", icon: "futures", box: "box-warning", color: "yellow", example: "元大期貨保證金專戶", initialHint: "初始保證金" },
   credit: { name: "信用卡", icon: "card", box: "box-purple", color: "purple", example: "玉山 Pi 卡", initialHint: "目前欠款填負數" },
   loan: { name: "貸款", icon: "loan", box: "box-danger", color: "red", example: "房屋貸款", initialHint: "剩餘本金填負數" },
   insurance: { name: "保險", icon: "shield", box: "box-success", color: "green", example: "○○人壽 美元儲蓄險", initialHint: "記帳前已繳保費" },
@@ -39,6 +40,8 @@ const MENU = [
   { accounts: "bank" },
   { header: "證券戶", action: { id: "refresh-all-prices", label: "更新股價", icon: "refresh", title: "一次更新所有證券戶的股價（Yahoo Finance）" } },
   { accounts: "securities" },
+  { header: "期貨戶" },
+  { accounts: "futures" },
   { header: "信用卡" },
   { accounts: "credit" },
   { header: "貸款" },
@@ -70,6 +73,7 @@ const ICONS = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
+  futures: '<path d="M2 13h3l3-8 4 14 4-10 2 4h4"/>',
   scale: '<path d="M12 3v18M5 7h14M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0zM8 21h8"/>',
   chart: '<path d="M3 3v18h18M7 15l4-4 3 3 6-6"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
@@ -553,6 +557,7 @@ const ASSET_GROUPS = [
   { key: "twd", name: "台幣存款", color: "var(--series-1)" },
   { key: "fx", name: "外幣存款", color: "var(--series-2)" },
   { key: "seccash", name: "證券戶現金", color: "var(--series-3)" },
+  { key: "futures", name: "期貨保證金", color: "var(--series-7)" }, // 紫色不能和藍色相鄰（色盲難分辨），所以排在這裡
   { key: "twstock", name: "台股", color: "var(--series-4)" },
   { key: "fxstock", name: "海外股票", color: "var(--series-5)" },
   { key: "insurance", name: "保險（保單價值）", color: "var(--series-6)" },
@@ -576,8 +581,9 @@ function assetTotals() {
     for (const code of accountCodes(a)) {
       const v = toBase(balance(a.id, code), code);
       if (DEBT_KINDS[a.kind]) debts[a.kind] -= v; // 信用卡、貸款（溢繳的正數會抵減）
-      else if (v < 0) debts.negative -= v; // 一般帳戶或證券戶餘額是負的
+      else if (v < 0) debts.negative -= v; // 一般帳戶、證券戶或期貨戶餘額是負的
       else if (a.kind === "securities") groups.seccash += v;
+      else if (a.kind === "futures") groups.futures += v; // 保證金專戶不算存款
       else groups[code === BASE ? "twd" : "fx"] += v;
     }
     for (const h of holdingsOf(a.id)) groups[h.currency === BASE ? "twstock" : "fxstock"] += toBase(marketValue(h), h.currency);
@@ -605,7 +611,7 @@ function topAccounts(list, unit = "個帳戶") {
 
 // ----- 明細：點擊環形圖某一塊時顯示的內容 -----
 const accountHref = (a) => `#/account/${a.id}`;
-const isCashAccount = (a) => !DEBT_KINDS[a.kind] && !["securities", "insurance"].includes(a.kind);
+const isCashAccount = (a) => !DEBT_KINDS[a.kind] && !["securities", "futures", "insurance"].includes(a.kind);
 
 // 各帳戶各幣別的正餘額（filter 決定要哪些帳戶／幣別）
 function cashDetail(filter) {
@@ -664,6 +670,7 @@ const ASSET_DETAIL = {
   twd: () => cashDetail((a, code) => isCashAccount(a) && code === BASE),
   fx: () => cashDetail((a, code) => isCashAccount(a) && code !== BASE),
   seccash: () => cashDetail((a) => a.kind === "securities"),
+  futures: () => cashDetail((a) => a.kind === "futures"),
   twstock: () => stockDetail(false),
   fxstock: () => stockDetail(true),
   insurance: () => state.accounts.filter((a) => a.kind === "insurance")
@@ -832,7 +839,7 @@ function assetBoxes() {
   return donutBox("asset",
     `<span class="muted hint-inline">資產 ${money(assets)} − 負債 ${money(debt)} ＝ 淨資產 <strong>${money(net)}</strong>・外幣與海外股票依「幣別設定」匯率換算成台幣</span>`)
     + donutBox("debt",
-      `<span class="muted hint-inline">信用卡為目前未繳金額、貸款為剩餘本金、帳戶負餘額為餘額小於 0 的一般帳戶或證券戶・外幣依匯率換算成台幣</span>`)
+      `<span class="muted hint-inline">信用卡為目前未繳金額、貸款為剩餘本金、帳戶負餘額為餘額小於 0 的一般帳戶、證券戶或期貨戶・外幣依匯率換算成台幣</span>`)
     + (protectionPolicies().length ? donutBox("protection",
       `<span class="muted hint-inline">保障型保單（醫療、意外、定期壽險）不計入資產・年保費 ＝ 每期保費 × 一年繳費次數・外幣保單依匯率換算成台幣</span>`) : "");
 }
@@ -2508,7 +2515,7 @@ function accountsPage() {
 
   return {
     title: "帳戶管理",
-    sub: "帳戶、證券戶、信用卡、貸款與保險（拖曳 ⠿ 排序）",
+    sub: "帳戶、證券戶、期貨戶、信用卡、貸款與保險（拖曳 ⠿ 排序）",
     crumbs: ["首頁", "帳戶管理"],
     html: sections,
     after() {
@@ -3192,7 +3199,7 @@ function assetsPage() {
         : `<p class="empty">${all.length ? "這段期間沒有紀錄，請選較長的期間" : `還沒有紀錄。每天 ${state.settings.snapshot_time} 會自動記錄，也可以按右上「現在記錄一筆」`}</p>`, {
         cls: "box-primary",
         tools: `${btns(SNAP_RANGES, "range")}${recordBtn}`,
-        footer: `<span class="muted hint-inline">現金資產＝銀行等一般帳戶的正餘額；證券資產＝證券戶現金＋持股市值；債務＝信用卡、貸款欠款與帳戶負餘額；淨資產＝現金＋證券＋儲蓄型保單價值－債務。電腦在 ${state.settings.snapshot_time} 沒開時，開機後會補記當天；更早漏掉的日子無法補（查不到當天的股價）。</span>`,
+        footer: `<span class="muted hint-inline">現金資產＝銀行等一般帳戶的正餘額；證券資產＝證券戶現金＋持股市值＋期貨保證金；債務＝信用卡、貸款欠款與帳戶負餘額；淨資產＝現金＋證券＋儲蓄型保單價值－債務。電腦在 ${state.settings.snapshot_time} 沒開時，開機後會補記當天；更早漏掉的日子無法補（查不到當天的股價）。</span>`,
       })}
       ${box(`${icon("list")} 每日紀錄`, table, { cls: "box-default", flush: true })}`,
     after() {

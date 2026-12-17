@@ -34,7 +34,7 @@ TAILSCALE_NETS = [
 
 TYPES = ("expense", "income", "transfer")
 CATEGORY_TYPES = ("expense", "income")  # 轉帳不用分類
-ACCOUNT_KINDS = ("bank", "securities", "credit", "loan", "insurance")  # 一般帳戶、證券戶、信用卡、貸款、保險
+ACCOUNT_KINDS = ("bank", "securities", "futures", "credit", "loan", "insurance")  # 一般帳戶、證券戶、期貨戶、信用卡、貸款、保險
 BASE_CURRENCY = "TWD"  # 本位幣：統計一律換算成台幣
 CURRENCY_CODE_RE = re.compile(r"^[A-Z0-9]{2,6}$")
 
@@ -116,11 +116,14 @@ CATEGORIES_SQL = """CREATE TABLE IF NOT EXISTS categories (
 ACCOUNTS_SQL = """CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('bank', 'securities', 'credit', 'loan', 'insurance')),
+    kind TEXT NOT NULL CHECK (kind IN ('bank', 'securities', 'futures', 'credit', 'loan', 'insurance')),
     initial_balance REAL NOT NULL DEFAULT 0,
     sort INTEGER NOT NULL DEFAULT 0,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    settlement_for INTEGER
+    settlement_for INTEGER,
+    fee_rate REAL,
+    fee_min REAL,
+    tax_rate REAL
 )"""
 
 CURRENCIES_SQL = """CREATE TABLE IF NOT EXISTS currencies (
@@ -387,8 +390,9 @@ def init_db():
         add_credit = new_accounts or "credit" not in old["sql"]
         add_loan = new_accounts or "loan" not in old["sql"]
         add_insurance = new_accounts or "insurance" not in old["sql"]
-        if not new_accounts and (add_credit or add_loan or add_insurance):
-            # 舊版帳戶資料表不支援信用卡／貸款：重建並搬移資料（id 不變，交易不受影響）
+        add_futures = new_accounts or "futures" not in old["sql"]
+        if not new_accounts and (add_credit or add_loan or add_insurance or add_futures):
+            # 舊版帳戶資料表不支援信用卡／貸款／保險／期貨戶：重建並搬移資料（id 不變，交易不受影響）
             conn.execute("ALTER TABLE accounts RENAME TO accounts_old")
             conn.execute(ACCOUNTS_SQL)
             old_cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts_old)")}
@@ -789,8 +793,8 @@ def refresh_prices(account_id=None):
 
 def asset_totals(conn):
     """目前的資產與負債（台幣），和前端 assetTotals() 同一套算法：
-    現金 = 一般帳戶各幣別正餘額；證券 = 證券戶現金＋持股市值；保險 = 儲蓄型保單價值；
-    債務 = 信用卡、貸款欠款＋一般帳戶／證券戶的負餘額。"""
+    現金 = 一般帳戶各幣別正餘額；證券 = 證券戶現金＋持股市值＋期貨保證金；保險 = 儲蓄型保單價值；
+    債務 = 信用卡、貸款欠款＋一般帳戶／證券戶／期貨戶的負餘額。"""
     rates = {r["code"]: r["rate"] for r in conn.execute("SELECT code, rate FROM currencies")}
     rate = lambda code: rates.get(code, 1)
     codes_of = {}
@@ -817,7 +821,7 @@ def asset_totals(conn):
                 debt -= v  # 欠款是負餘額；溢繳的正數會抵減
             elif v < 0:
                 debt -= v
-            elif a["kind"] == "securities":
+            elif a["kind"] in ("securities", "futures"):
                 securities += v
             else:
                 cash += v
@@ -1285,7 +1289,7 @@ class Handler(SimpleHTTPRequestHandler):
         self._json({"id": id_}, 201)
 
     def _update_account(self, id_, a):
-        """可只改名稱（name）、只設定交割戶（settlement_for：證券戶 id，null 取消連結），
+        """可只改名稱（name）、只改類型（kind：一般帳戶 ↔ 期貨戶，交易與餘額不變）、只設定交割戶（settlement_for：證券戶 id，null 取消連結），
         或證券戶的手續費設定（fee_rate、fee_min、tax_rate，空白＝依幣別預設）。"""
         with db() as conn:
             account = conn.execute("SELECT kind FROM accounts WHERE id = ?", (id_,)).fetchone()
@@ -1298,6 +1302,15 @@ class Handler(SimpleHTTPRequestHandler):
                 if conn.execute("SELECT 1 FROM accounts WHERE name = ? AND id <> ?", (name, id_)).fetchone():
                     raise ValueError(f"已經有「{name}」這個帳戶")
                 conn.execute("UPDATE accounts SET name = ? WHERE id = ?", (name, id_))
+            if "kind" in a and a["kind"] != account["kind"]:
+                if {a["kind"], account["kind"]} != {"bank", "futures"}:
+                    raise ValueError("只有一般帳戶和期貨戶可以互相轉換")
+                if conn.execute(
+                    "SELECT 1 FROM accounts WHERE id = ? AND settlement_for IS NOT NULL "
+                    "UNION SELECT 1 FROM trades WHERE bank_id = ? UNION SELECT 1 FROM rebates WHERE bank_id = ?", (id_, id_, id_)
+                ).fetchone():
+                    raise ValueError("這個帳戶是證券戶的交割戶，不能改成期貨戶")
+                conn.execute("UPDATE accounts SET kind = ? WHERE id = ?", (a["kind"], id_))
             if "settlement_for" in a:
                 target = a.get("settlement_for")
                 if target in (None, ""):
