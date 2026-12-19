@@ -34,6 +34,7 @@ const MENU = [
   { route: "calendar", label: "行事曆", icon: "calendar" },
   { route: "expense", label: "支出", icon: "out" },
   { route: "income", label: "收入", icon: "in" },
+  { route: "flow", label: "收支統計", icon: "chart" },
   { route: "transfer", label: "轉帳", icon: "transfer" },
   { route: "new", label: "新增交易", icon: "plus" },
   { header: "帳戶" },
@@ -3206,10 +3207,9 @@ function snapPeriods(rows, max) {
   }
 }
 const snapLabel = (date) => `${Number(date.slice(5, 7))}/${Number(date.slice(8))}`;
-const snapAxis = (n) => (state.privacy ? "•••" : Math.abs(n) >= 1e4 ? `${+(n / 1e4).toFixed(0)}萬` : Math.round(n).toLocaleString("zh-TW"));
+const snapAxis = (n) => (state.privacy ? "•••" : Math.abs(n) >= 1e4 ? `${+(n / 1e4).toFixed(1)}萬` : Math.round(n).toLocaleString("zh-TW"));
 
-// 數值軸：含 0，往外取整到好看的刻度（四個項目共用同一個軸，都是台幣）
-const snapScale = (rows) => niceScale(rows.flatMap((r) => SNAP_SERIES.map((s) => r[s.key])));
+// 數值軸：含 0，往外取整到好看的刻度
 function niceScale(values) {
   let lo = Math.min(0, ...values), hi = Math.max(0, ...values);
   if (hi === lo) hi = lo + 1;
@@ -3228,17 +3228,17 @@ function snapTipHtml(r) {
     `<br><span class="swatch" style="background:${s.color}"></span>${s.name} ${money(r[s.key])}`).join("")}`;
 }
 
-// 同一張圖：現金、證券、債務畫直方，淨資產畫折線；依容器寬度畫，滑過顯示該期四個數值
-function drawSnapChart(el) {
+// 直方＋折線圖（資產變化、收支統計共用）：bars 畫直方、line 畫折線，共用一個含 0 的數值軸；滑過顯示該組的提示
+// rows 由舊到新；labelOf(r, i) 是 x 軸標籤、tipOf(r) 是提示內容、note 是圖下方的說明
+function drawBarLine(el, rows, { bars, line, labelOf, tipOf, note = "", maxBar = 16 }) {
   const W = Math.max(300, el.clientWidth), mobile = W < 560;
-  const { unit, rows } = snapPeriods(snapRows(), mobile ? 31 : 45);
   const H = mobile ? 260 : 320, L = 52, R = 14, T = 14, B = 28;
-  const { lo, hi, ticks } = snapScale(rows);
+  const { lo, hi, ticks } = niceScale(rows.flatMap((r) => [...bars, line].map((s) => r[s.key])));
   const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
   const slot = (W - L - R) / rows.length;
   const xAt = (i) => L + slot * i + slot / 2;
-  const n = SNAP_BARS.length;
-  const bw = Math.max(2, Math.min(16, (slot * 0.8) / n - 1));
+  const n = bars.length;
+  const bw = Math.max(2, Math.min(maxBar, (slot * 0.8) / n - 1));
 
   let svg = `<svg class="snap-chart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`;
   ticks.forEach((t) => {
@@ -3248,21 +3248,23 @@ function drawSnapChart(el) {
   const every = Math.max(1, Math.ceil(rows.length / (mobile ? 4 : 8))); // x 軸標籤不要擠
   rows.forEach((r, i) => {
     if (i % every === 0 || i === rows.length - 1) {
-      svg += `<text class="axis" x="${xAt(i)}" y="${H - 8}" text-anchor="middle">${unit === "月" ? `${Number(r.date.slice(5, 7))}月` : snapLabel(r.date)}</text>`;
+      svg += `<text class="axis" x="${xAt(i)}" y="${H - 8}" text-anchor="middle">${labelOf(r, i)}</text>`;
     }
     const start = xAt(i) - (n * (bw + 1)) / 2;
-    SNAP_BARS.forEach((s, k) => {
-      const v = r[s.key], top = y(Math.max(0, v)), bottom = y(Math.min(0, v));
+    bars.forEach((s, k) => {
+      const v = r[s.key];
+      if (!v) return; // 0 不畫
+      const top = y(Math.max(0, v)), bottom = y(Math.min(0, v));
       svg += `<rect x="${start + k * (bw + 1)}" y="${top}" width="${bw}" height="${Math.max(1, bottom - top)}" rx="2" style="fill:${s.color}"/>`;
     });
   });
   svg += `<line class="zero" x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}"/>`;
-  // 淨資產折線畫在直方上面；點加一圈面板色外框，壓在直方上也看得清楚
-  svg += `<polyline class="snap-line" points="${rows.map((r, i) => `${xAt(i)},${y(r.net)}`).join(" ")}" style="stroke:${SNAP_NET.color}"/>`;
-  if (rows.length <= 45) svg += rows.map((r, i) => `<circle class="snap-dot" cx="${xAt(i)}" cy="${y(r.net)}" r="4" style="fill:${SNAP_NET.color}"/>`).join("");
+  // 折線畫在直方上面；點加一圈面板色外框，壓在直方上也看得清楚
+  svg += `<polyline class="snap-line" points="${rows.map((r, i) => `${xAt(i)},${y(r[line.key])}`).join(" ")}" style="stroke:${line.color}"/>`;
+  if (rows.length <= 45) svg += rows.map((r, i) => `<circle class="snap-dot" cx="${xAt(i)}" cy="${y(r[line.key])}" r="4" style="fill:${line.color}"/>`).join("");
   svg += `<line class="crosshair" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/>
     <rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
-  el.innerHTML = svg + (unit !== "日" ? `<p class="muted hint-inline">期間較長，每組代表每${unit}最後一筆紀錄</p>` : "");
+  el.innerHTML = svg + (note ? `<p class="muted hint-inline">${note}</p>` : "");
 
   const tip = $(".chart-tip") ?? document.body.appendChild(Object.assign(document.createElement("div"), { className: "chart-tip" }));
   tip.hidden = true;
@@ -3273,11 +3275,21 @@ function drawSnapChart(el) {
     cross.setAttribute("x1", xAt(i));
     cross.setAttribute("x2", xAt(i));
     cross.setAttribute("visibility", "visible");
-    tip.innerHTML = snapTipHtml(rows[i]);
+    tip.innerHTML = tipOf(rows[i]);
     tip.hidden = false;
     placeTip(tip, e);
   });
   svgEl.addEventListener("mouseleave", () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); });
+}
+
+// 同一張圖：現金、證券、債務畫直方，淨資產畫折線
+function drawSnapChart(el) {
+  const { unit, rows } = snapPeriods(snapRows(), Math.max(300, el.clientWidth) < 560 ? 31 : 45);
+  drawBarLine(el, rows, {
+    bars: SNAP_BARS, line: SNAP_NET, tipOf: snapTipHtml,
+    labelOf: (r) => (unit === "月" ? `${Number(r.date.slice(5, 7))}月` : snapLabel(r.date)),
+    note: unit !== "日" ? `期間較長，每組代表每${unit}最後一筆紀錄` : "",
+  });
 }
 
 function assetsPage() {
@@ -3328,6 +3340,89 @@ function assetsPage() {
     after() {
       const el = $("#snapChart");
       if (el) drawSnapChart(el);
+    },
+  };
+}
+
+// ===== 收支統計：每個月的收入、支出（直方）與結餘（折線），圖形和資產變化共用 drawBarLine =====
+const FLOW_BARS = [
+  { key: "income", name: "收入", color: "var(--green)" },
+  { key: "expense", name: "支出", color: "var(--red)" },
+];
+const FLOW_NET = { key: "net", name: "結餘", color: "var(--series-1)" };
+const FLOW_RANGES = [["6", "6 個月"], ["12", "12 個月"], ["24", "24 個月"], ["all", "全部"]];
+
+// 到本月為止的每個月（由舊到新）；第一筆收支以前的月份不列，中間沒有記帳的月份算 0
+function flowMonths(range) {
+  const now = today().slice(0, 7);
+  const first = state.entries.reduce((m, r) => (r.type !== "transfer" && r.date.slice(0, 7) < m ? r.date.slice(0, 7) : m), now);
+  const from = range === "all" ? first : [shiftMonth(now, 1 - Number(range)), first].sort()[1];
+  const out = [];
+  for (let m = from; m <= now; m = shiftMonth(m, 1)) {
+    const rows = inMonth(m);
+    const income = sumBase(rows, "income"), expense = sumBase(rows, "expense");
+    out.push({ month: m, income, expense, net: income - expense });
+  }
+  return out;
+}
+
+function flowPage() {
+  const range = state.flowRange ?? "6";
+  const rows = flowMonths(range);
+  const now = today().slice(0, 7);
+  const prevOf = (m) => { const r = inMonth(shiftMonth(m, -1)); return sumBase(r, "expense"); };
+  const total = (key) => rows.reduce((s, r) => s + r[key], 0);
+  const income = total("income"), expense = total("expense"), net = income - expense;
+  const period = rows.length > 1 ? `${monthLabel(rows[0].month)} 起` : monthLabel(now);
+  const signed = (n) => `<span class="${n >= 0 ? "text-success" : "text-danger"}">${n >= 0 ? "+" : "−"}${money(Math.round(Math.abs(n)))}</span>`;
+  // 點金額到該月的支出／收入頁
+  const link = (type, r) => (r[type] ? `<a href="#/${type}" data-flow-month="${r.month}">${money(Math.round(r[type]))}</a>` : `<span class="muted">—</span>`);
+  const table = `<div class="table-wrap snap-table"><table class="table table-hover">
+      <thead><tr><th>月份</th>${[...FLOW_BARS, FLOW_NET].map((s) => `<th class="text-right"><span class="swatch" style="background:${s.color}"></span>${s.name}</th>`).join("")}
+        <th class="text-right">支出較上月</th></tr></thead>
+      <tbody>${[...rows].reverse().map((r) => {
+        const diff = r.expense - prevOf(r.month);
+        return `<tr>
+          <td class="nowrap">${monthLabel(r.month)}${r.month === now ? ` <span class="muted">（到今天）</span>` : ""}</td>
+          <td class="text-right amount">${link("income", r)}</td>
+          <td class="text-right amount">${link("expense", r)}</td>
+          <td class="text-right amount">${signed(r.net)}</td>
+          <td class="text-right amount muted">${Math.round(diff) ? `${diff > 0 ? "+" : "−"}${money(Math.round(Math.abs(diff)))}` : "—"}</td>
+        </tr>`;
+      }).join("")}</tbody>
+      <tfoot><tr><td><strong>合計</strong></td><td class="text-right amount"><strong>${money(Math.round(income))}</strong></td>
+        <td class="text-right amount"><strong>${money(Math.round(expense))}</strong></td>
+        <td class="text-right amount"><strong>${signed(net)}</strong></td><td></td></tr></tfoot>
+    </table></div>`;
+  const legend = `<div class="legend snap-legend">${FLOW_BARS.map((s) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("")}
+    <span><i class="legend-line" style="background:${FLOW_NET.color}"></i>${FLOW_NET.name}（折線）</span></div>`;
+  const btns = `<div class="btn-group">${FLOW_RANGES.map(([k, label]) =>
+    `<button class="btn btn-sm ${range === k ? "btn-primary" : "btn-default"}" data-flow-range="${k}">${label}</button>`).join("")}</div>`;
+
+  return {
+    title: "收支統計",
+    sub: "每個月的收入與支出（外幣依匯率換算成台幣）",
+    crumbs: ["首頁", "收支統計"],
+    html: `
+      <div class="grid grid-4">
+        ${infoBox("green", "in", "期間收入", money(Math.round(income)), period)}
+        ${infoBox("red", "out", "期間支出", money(Math.round(expense)), period)}
+        ${infoBox("blue", "scale", "期間結餘", signed(net), "收入－支出")}
+        ${infoBox("purple", "chart", "結餘率", income ? `${((net / income) * 100).toFixed(1)}%` : "—", "結餘佔收入的比例")}
+      </div>
+      ${box(`${icon("chart")} 每月收支圖`, `${legend}<div id="flowChart" class="snap-chart-wrap"></div>`, {
+        cls: "box-primary", tools: btns,
+        footer: `<span class="muted hint-inline">轉帳、股票交易、期貨平倉不算收入支出</span>`,
+      })}
+      ${box(`${icon("list")} 每月明細`, table, { cls: "box-default", flush: true,
+        footer: `<span class="muted hint-inline">點收入或支出的金額，可以看那個月的分類與每一筆交易</span>` })}`,
+    after() {
+      drawBarLine($("#flowChart"), rows, {
+        bars: FLOW_BARS, line: FLOW_NET, maxBar: 28,
+        labelOf: (r, i) => (i === 0 || r.month.endsWith("-01") ? r.month.replace("-", "/") : `${Number(r.month.slice(5))}月`),
+        tipOf: (r) => `<strong>${monthLabel(r.month)}</strong>${[...FLOW_BARS, FLOW_NET].map((s) =>
+          `<br><span class="swatch" style="background:${s.color}"></span>${s.name} ${money(Math.round(r[s.key]))}`).join("")}`,
+      });
     },
   };
 }
@@ -3407,6 +3502,7 @@ function prefsPage() {
 }
 
 const PAGES = {
+  flow: flowPage,
   "": dashboardPage,
   expense: () => listPage("expense"),
   income: () => listPage("income"),
@@ -3580,6 +3676,13 @@ $("#content").addEventListener("click", async (e) => {
     });
   }
 
+  const flowRange = e.target.closest("[data-flow-range]");
+  if (flowRange) {
+    state.flowRange = flowRange.dataset.flowRange;
+    return render();
+  }
+  const flowMonth = e.target.closest("[data-flow-month]"); // 連結本身會換頁，這裡只先切到該月
+  if (flowMonth) state.month = flowMonth.dataset.flowMonth;
   const snap = e.target.closest("[data-snap]");
   if (snap) {
     const [key, value] = snap.dataset.snap.split(":");
