@@ -2221,6 +2221,20 @@ function expenseCategoryOptions(main, sub) {
   }).join("");
 }
 
+// 主分類、子分類分成兩個選單用的選項；已刪除的分類仍列出，避免修改其他欄位時看起來變成別的分類
+function mainCategoryOptions(selected) {
+  const names = mainCategories("expense").map((m) => m.name);
+  if (selected && !names.includes(selected)) names.push(selected);
+  return names.map((n) => `<option value="${esc(n)}"${n === selected ? " selected" : ""}>${esc(n)}</option>`).join("");
+}
+function subCategoryOptions(main, selected = "") {
+  const m = mainCategories("expense").find((c) => c.name === main);
+  const names = m ? subCategories(m.id).map((s) => s.name) : [];
+  if (selected && !names.includes(selected)) names.push(selected);
+  return `<option value="">${names.length ? "（全部子分類）" : "（無子分類）"}</option>${names.map((n) =>
+    `<option value="${esc(n)}"${n === selected ? " selected" : ""}>${esc(n)}</option>`).join("")}`;
+}
+
 function pendingRows(list, showAccount) {
   return list.map(({ ap, date }) => `<tr>
     <td class="nowrap">${date}</td>
@@ -2850,7 +2864,7 @@ function fixedPage() {
   const codes = state.currencies.map((c) => c.code);
   const manualTable = manual.length
     ? `<div class="table-wrap"><table class="table autopays fixed-manual">
-        <thead><tr><th>項目</th><th>金額</th><th>頻率</th><th>支出分類</th><th>付款帳戶</th><th></th></tr></thead>
+        <thead><tr><th>項目</th><th>金額</th><th>頻率</th><th>主分類</th><th>子分類</th><th>付款帳戶</th><th></th></tr></thead>
         <tbody>${manual.map((fc) => `<tr class="${fc.active ? "" : "row-muted"}">
           <td>${field(fc, "name", "w-name")}</td>
           <td class="nowrap"><div class="input-row">
@@ -2859,7 +2873,9 @@ function fixedPage() {
             ${field(fc, "amount", "w-num", 'type="number" min="0.01" step="0.01" inputmode="decimal"')}</div></td>
           <td><select class="form-control input-sm" data-fc-field="frequency" data-fc-id="${fc.id}">${freqOptions(fc.frequency)}</select></td>
           <td><select class="form-control input-sm" data-fc-field="category" data-fc-id="${fc.id}">
-            <option value="|">（不指定）</option>${expenseCategoryOptions(fc.category, fc.subcategory)}</select></td>
+            <option value="">（不指定）</option>${mainCategoryOptions(fc.category)}</select></td>
+          <td><select class="form-control input-sm" data-fc-field="subcategory" data-fc-id="${fc.id}"${fc.category ? "" : " disabled"}>
+            ${subCategoryOptions(fc.category, fc.subcategory)}</select></td>
           <td><select class="form-control input-sm" data-fc-field="account_id" data-fc-id="${fc.id}">
             <option value="">（不指定）</option>${accountOptions(fc.account_id)}</select></td>
           <td class="text-right nowrap">
@@ -2899,11 +2915,13 @@ function fixedPage() {
             <select class="form-control cur-mini" name="currency" aria-label="幣別">${codes.map((c) => `<option>${esc(c)}</option>`).join("")}</select>
             <input class="form-control num-input" name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="金額" required>
             <select class="form-control mode-select" name="frequency" aria-label="頻率">${freqOptions(1)}</select>
-            <select class="form-control" name="category" aria-label="支出分類"><option value="|">（不指定分類）</option>${expenseCategoryOptions(defaultCat?.name, "")}</select>
+            <select class="form-control" name="category" aria-label="主分類" data-fc-main><option value="">（不指定分類）</option>${mainCategoryOptions(defaultCat?.name)}</select>
+            <select class="form-control" name="subcategory" aria-label="子分類">${subCategoryOptions(defaultCat?.name)}</select>
             <select class="form-control" name="account_id" aria-label="付款帳戶"><option value="">（不指定帳戶）</option>${accountOptions(null)}</select>
             <button class="btn btn-default" type="submit">${icon("plus")} 新增</button>
           </form>
-          <p class="muted hint">放沒有設定成自動扣款的固定支出，例如房租、管理費、訂閱、孝親費。這裡只做統計，不會自動記帳。</p>`,
+          <p class="muted hint">放沒有設定成自動扣款的固定支出，例如房租、管理費、訂閱、孝親費。這裡只做統計，不會自動記帳。</p>
+          <p class="muted hint">「當月已記錄」依分類計算：房租請選到子分類「房租」，選「全部子分類」會把同主分類的水電、管理費也加進來。</p>`,
       })}`,
   };
 }
@@ -3868,12 +3886,15 @@ $("#content").addEventListener("change", (e) => {
   if (sav) return mutate(() => putJson(`/api/savings/${sav.dataset.savId}`, { [sav.dataset.savField]: sav.value }));
   const inv = e.target.closest("[data-inv-field]");
   if (inv) return mutate(() => putJson(`/api/investments/${inv.dataset.invId}`, { [inv.dataset.invField]: inv.value }));
+  const fcMain = e.target.closest("[data-fc-main]"); // 新增表單：換主分類就換子分類選項
+  if (fcMain) {
+    fcMain.form.elements.subcategory.innerHTML = subCategoryOptions(fcMain.value);
+    return;
+  }
   const fc = e.target.closest("[data-fc-field]");
   if (fc) {
     const key = fc.dataset.fcField;
-    const body = key === "category"
-      ? { category: fc.value.split("|")[0], subcategory: fc.value.split("|")[1] ?? "" }
-      : { [key]: fc.value };
+    const body = key === "category" ? { category: fc.value, subcategory: "" } : { [key]: fc.value }; // 換主分類就清掉子分類
     return mutate(() => putJson(`/api/fixedcosts/${fc.dataset.fcId}`, body));
   }
   const ap = e.target.closest("[data-ap-field]");
@@ -3988,11 +4009,10 @@ $("#content").addEventListener("submit", (e) => {
 
   if (form.matches("[data-add-fixed]")) {
     e.preventDefault();
-    const [category, subcategory = ""] = f.category.value.split("|");
     return mutate(async () => {
       await postJson("/api/fixedcosts", {
         name: f.name.value, amount: f.amount.value, currency: f.currency.value, frequency: f.frequency.value,
-        category, subcategory, account_id: f.account_id.value || null,
+        category: f.category.value, subcategory: f.subcategory.value, account_id: f.account_id.value || null,
       });
       state.flash = ["success", `已新增固定開銷「${f.name.value}」`];
     });

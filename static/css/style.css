@@ -305,7 +305,7 @@ body.privacy input[type="number"]:not(:focus):not(:placeholder-shown) { filter: 
 /* 固定開銷總表：手機上橫向捲動，不要擠成一字一行 */
 .fixed-table { min-width: 780px; }
 .fixed-table th { white-space: nowrap; }
-.fixed-manual { min-width: 900px; }
+.fixed-manual { min-width: 1000px; }
 .fixed-manual th { white-space: nowrap; }
 .fixed-manual select { min-width: 90px; }
 .currency-table .rate-input { min-width: 110px; text-align: right; }

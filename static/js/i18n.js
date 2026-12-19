@@ -737,6 +737,8 @@ window.I18N_TABLE = [
   ["股票", "Stock", "銘柄"],
   ["成交價", "Price", "約定価格"],
   ["成交價金", "Trade value", "約定代金"],
+  ["（全部子分類）", "(All subcategories)", "（すべてのサブカテゴリ）"],
+  ["「當月已記錄」依分類計算：房租請選到子分類「房租」，選「全部子分類」會把同主分類的水電、管理費也加進來。", "\"Recorded this month\" is matched by category: pick the Rent subcategory for rent; \"All subcategories\" also adds utilities and fees in the same category.", "「当月の記録済み」はカテゴリで集計します。家賃はサブカテゴリ「房租」を選んでください。「すべて」にすると同じカテゴリの水道光熱費なども合算されます。"],
   ["結果", "Result", "結果"],
   ["平倉損益", "Closing P/L", "決済損益"],
   ["年平倉損益", "closing P/L", "年の決済損益"],
